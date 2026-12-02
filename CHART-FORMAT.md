@@ -386,6 +386,12 @@ the conversion pipeline.
   demo bar N+1 prints as bar 1, and every default placement shifts with
   it. Directives keep speaking the DAW's bar numbers — the numbers the
   writer is looking at.
+- **`numbering:`** (header) says what the page's bar numbers count
+  from. `page` (the default) starts at 1. `demo` prints the demo's own
+  numbers, the count-in added back, so a medley's third song that
+  starts in the demo's bar 61 prints bar 61 and every part, read-aloud
+  and braille file agrees. `from N` starts the page at N. Directives
+  inside sections still count from the section's first bar.
 - **Dynamics come from the expression pedal** unless dictated. CC 11 is
   read per figure: each playing bar's median level maps to p/mp/mf/f/ff
   and a mark prints wherever the level changes. The findings say what was

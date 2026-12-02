@@ -1177,7 +1177,8 @@ def parse_chart(path):
                                     'meter', 'tempo', 'feel', 'source',
                                     'demo', 'countin', 'dynamics', 'look',
                                     'lyricist', 'from', 'rev', 'number',
-                                    'cues', 'countoff', 'choir'):
+                                    'cues', 'countoff', 'choir',
+                                    'numbering'):
                 chart['header'][m.group(1)] = m.group(2).strip().strip('"')
                 continue
             fail(f"{loc}: cannot read '{s}'")
@@ -1479,6 +1480,11 @@ def parse_chart(path):
     ci = chart['header'].get('countin', '0')
     if not str(ci).isdigit():
         fail(f"countin must be a number of bars, not '{ci}'")
+    nb = chart['header'].get('numbering')
+    if nb is not None and page_offset(chart['header']) is None:
+        fail(f"numbering is 'demo' (the pages count bars the way the demo "
+             f"does, count-in and all), 'page' (from one), or 'from N' "
+             f"(the first bar is N), not '{nb}'")
 
     # resolve `use chords`
     for sec in chart['sections']:
@@ -3109,7 +3115,25 @@ SPOKEN = 'daw'
 
 
 def spoken_shift(hdr):
-    return int(hdr.get('countin', 0)) if SPOKEN == 'daw' else 0
+    if SPOKEN == 'daw':
+        return int(hdr.get('countin', 0))
+    return page_offset(hdr) or 0
+
+
+def page_offset(hdr):
+    """How far the printed bar numbers sit past the chart's own count:
+    0 by default; the count-in with 'numbering: demo', so a medley's
+    later song starting in the demo's bar 61 prints 61 (2026-12-02); N - 1 with 'numbering: from N'. None when the
+    header says something else."""
+    nb = ' '.join(str(hdr.get('numbering', 'page')).lower().split())
+    if nb in ('page', 'from 1', ''):
+        return 0
+    if nb in ('demo', 'daw', 'as the demo', 'like the demo'):
+        return int(hdr.get('countin', 0) or 0)
+    m = re.fullmatch(r'(?:from|start at|starts at)\s*(?:bar\s*)?(\d+)', nb)
+    if m and int(m.group(1)) >= 1:
+        return int(m.group(1)) - 1
+    return None
 
 
 def compile_chart(chart_path, outdir):
@@ -7134,7 +7158,8 @@ def _compile_rest(chart, band, groups, labels, plans, total,
                         pieces[at_] = cue
                     elif cue:
                         pieces.append(cue)
-                mnum = absbar if not cur_pass else f'{absbar}x{cur_pass}'
+                pnum = absbar + (page_offset(hdr) or 0)
+                mnum = pnum if not cur_pass else f'{pnum}x{cur_pass}'
                 if listen and LEAD['heard'] is not None:
                     # the band's ears: what this chair really played in
                     # this bar, heard by the chairs that play after it
@@ -7244,7 +7269,8 @@ def _compile_rest(chart, band, groups, labels, plans, total,
                 for k, ex in enumerate(extras, 1):
                     # the ending's own bars are not the chart's bars:
                     # named so the listen never counts them as printed
-                    out.append((f'    <measure number="{last_abs}e{k}">\n'
+                    out.append((f'    <measure number='
+                                f'"{last_abs + (page_offset(hdr) or 0)}e{k}">\n'
                                 + ex + (bl if k == len(extras) else '')
                                 + '    </measure>\n', False, False))
 

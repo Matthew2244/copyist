@@ -464,7 +464,8 @@ LABEL_WORDS = tuple(sorted((
     "vamp out", "shout", "shout chorus", "head", "head in", "head out",
     "out head", "out chorus", "solo", "solos", "solo section",
     "breakdown", "turnaround", "ending", "refrain", "send off",
-    "send-off", "drum solo", "piano solo", "outro vamp", "groove"),
+    "send-off", "drum solo", "piano solo", "outro vamp", "groove",
+    "transition", "modulation", "segue", "outrow"),
     key=len, reverse=True))
 _LABEL_RX = "|".join(re.escape(w) for w in LABEL_WORDS)
 
@@ -519,9 +520,19 @@ def parse_marker(text):
         m = re.match(r"^((?:" + _LABEL_RX + r")(?: \d+)?)"
                      r"(?=$|[\s:.,\-(])[\s:.,\-]*(.*)$", low)
         if not m:
+            if _title_like(raw):
+                # 2026-12-02: song titles in a medley's markers mark
+                # where each song starts. A capitalized marker
+                # of a few plain words is a title, and a title starts a
+                # section boxed with its own name, the way a medley book
+                # prints them
+                res["name"] = re.sub(r"[^\w .-]", "", raw).strip()
+                return res
             res["unknown"].append(_clean(raw))
             return res
         word = raw[:len(m.group(1))]
+        if m.group(1) == "outrow":
+            word = "Outro"           # said the way it sounds, printed right
         res["name"] = re.sub(r"[^\w .-]", "", word.title()).strip()
         res["label"] = word
         start = len(low) - len(m.group(2))
@@ -537,6 +548,17 @@ def parse_marker(text):
     for p, praw in _pieces(rest_low, rest_raw):
         _apply(p, praw, res)
     return res
+
+
+def _title_like(raw):
+    """A song or section title: one to six words, the first capitalized,
+    nothing in it but letters, apostrophes and spaces ("Morning Song",
+    "Walk With Me"). Instructions are lowercase words or carry
+    numbers, so they stay instructions."""
+    words = raw.split()
+    return (0 < len(words) <= 6 and raw[:1].isupper()
+            and all(re.fullmatch(r"[A-Za-z][A-Za-z'\u2019]*", w)
+                    for w in words))
 
 
 def _pieces(low, raw):
@@ -886,24 +908,40 @@ def split_hands(notes, division, roles):
         raise SystemExit("chart: a split takes one bass player and one "
                          "chord player, like: bass, guitar")
     clusters = []
+    # one chord is notes struck within a thirty-second of each other:
+    # a hand is never perfectly together, but a sixteenth apart is a
+    # line (a unison run in sixteenths,
+    # in octaves, had merged pairwise and lost its C and G to the piano)
     for n in sorted(notes, key=lambda n: (n.on, n.pitch)):
-        if clusters and n.on - clusters[-1][0].on <= division // 4:
+        if clusters and n.on - clusters[-1][0].on <= division // 8:
             clusters[-1].append(n)
         else:
             clusters.append([n])
     out = {r: [] for r in roles}
     held = None
+    ringing = None               # the bass note still sounding: (off, pitch)
     cap = 4 if upper and "guitar" in chartc.canonical_instrument(
         upper[0]) else None
     for c in clusters:
         c = sorted(c, key=lambda n: n.pitch)
         lo_n = c[0]
+        # an octave is a line note, never a re-hit (an octave pickup
+        # into a new section, 2026-12-02)
         rehit = len(c) == 2 and held is not None and \
-            lo_n.pitch % 12 == held
-        if (len(c) >= 2 and not rehit) or (len(c) == 1
-                                           and lo_n.pitch <= 48):
+            lo_n.pitch % 12 == held and c[1].pitch % 12 != held
+        # over a bass note he is still holding (a pedal), chords an
+        # octave and more above it are the right hand's: the bass holds
+        # (a pedal under an outro had handed the bass the
+        # bottom of every right-hand triad)
+        over = ringing is not None and \
+            lo_n.on < ringing[0] - division // 4 and \
+            lo_n.pitch >= ringing[1] + 7 and lo_n.pitch > 48 and \
+            (len(c) >= 2 or lo_n.pitch > 52)
+        if not over and ((len(c) >= 2 and not rehit)
+                         or (len(c) == 1 and lo_n.pitch <= 48)):
             take, rest = lo_n, c[1:]
             held = lo_n.pitch % 12
+            ringing = (lo_n.off or lo_n.on, lo_n.pitch)
         else:
             take, rest = None, c
         if take is not None and low:
@@ -914,6 +952,130 @@ def split_hands(notes, division, roles):
                 out[upper[0]].append((n.on, n.off or n.on + division,
                                       n.pitch, n.vel))
     return out
+
+
+def bass_octaves(notes, floor, division=480, bar_ticks=None):
+    """His left hand's lowest notes as a bass line: each note down an
+    octave or where he played it, chosen over the whole line at once
+    (a Viterbi walk) so the line moves the way he played it. Down is
+    preferred, a note under the bass's lowest string is never chosen,
+    and a leap the line did not make costs more than staying up. A rest
+    of two beats or more starts the line fresh. Changing octave inside a
+    bar, where nothing forces it, costs more than a note left up: a bar
+    the low string cannot reach stays up whole. Returns (notes, the
+    onsets left in his octave).
+
+    2026-12-02: the bar-at-a-time rule left some bars up and the rest
+    down, so the line jumped an octave at barlines."""
+    ns = sorted(notes)
+    if not ns:
+        return [], []
+    UP = 3                       # the cost of staying where he played
+    SWITCH = 8                   # changing octave inside one bar
+    INF = float("inf")
+    cost = []                    # per note: {choice: (cost, back)}
+    for i, (on, off, p_, v) in enumerate(ns):
+        opts = [c for c in (-12, 0) if p_ + c >= floor] or [0]
+        here = {}
+        for c in opts:
+            own = 0 if c == -12 else UP
+            if i == 0 or on - ns[i - 1][1] >= 2 * division:
+                prev = min(cost[i - 1].values(), key=lambda x: x[0])[0] \
+                    if i else 0
+                here[c] = (prev + own, None)
+                continue
+            best = (INF, None)
+            pp = ns[i - 1][2]
+            for pc, (pcost, _b) in cost[i - 1].items():
+                played = abs(p_ - pp)
+                moved = abs((p_ + c) - (pp + pc))
+                # any distance beyond what he played is a jump he did
+                # not make; a seventh or more is a jump in any case
+                # breaking a stepwise run across the octave is the
+                # worst move of all: a run stays in one octave
+                jump = max(0, moved - played) / 2 + (20 if moved >= 10
+                                                      and played < 10
+                                                      else 0)
+                # an octave change mid-bar breaks the bar's line in two
+                # (up a fourth heard as down a fifth); at a barline it
+                # is how a bass gets round its low string
+                if (pc != c and bar_ticks
+                        and on // bar_ticks == ns[i - 1][0] // bar_ticks):
+                    jump += SWITCH
+                if pcost + jump < best[0]:
+                    best = (pcost + jump, pc)
+            here[c] = (best[0] + own, best[1])
+        cost.append(here)
+    # walk back from the cheapest end
+    choice = [None] * len(ns)
+    c = min(cost[-1], key=lambda k: cost[-1][k][0])
+    for i in range(len(ns) - 1, -1, -1):
+        choice[i] = c
+        back = cost[i][c][1]
+        if back is None and i:
+            c = min(cost[i - 1], key=lambda k: cost[i - 1][k][0])
+        elif i:
+            c = back
+    out = [(on, off, p_ + ch, v) for (on, off, p_, v), ch in
+           zip(ns, choice)]
+    kept = [on for (on, _o, _p, _v), ch in zip(ns, choice) if ch == 0]
+    return out, kept
+
+
+def unison_lines(notes, division, barof):
+    """Where he plays a line in octaves (or one note at a time) with
+    nothing else sounding: three onsets or more in a row, each a single
+    pitch class. Returns (the bars they sit in, the notes a comper reads
+    in those bars): the line's top note, and each chord around it
+    thinned to its top four voices, the most a guitarist's hand holds.
+
+    2026-12-02, his ask: "there are some unison lines I played as
+    well" — pickups and runs played in octaves,
+    the sixteenth run in 149, the run down in 164."""
+    clusters = []
+    for n in sorted(notes, key=lambda n: (n.on, n.pitch)):
+        if clusters and n.on - clusters[-1][0].on <= division // 8:
+            clusters[-1].append(n)
+        else:
+            clusters.append([n])
+    bars, run = set(), []
+
+    def close():
+        if len(run) >= 3 and all((c[0].off or c[0].on) - c[0].on
+                                 <= 2 * division for c in run):
+            bars.update(barof(c[0].on) for c in run)
+    for c in clusters:
+        if len({n.pitch % 12 for n in c}) == 1:
+            run.append(c)
+        else:
+            close()
+            run = []
+    close()
+    out = []
+    for c in clusters:
+        if barof(c[0].on) not in bars:
+            continue
+        c = sorted(c, key=lambda n: n.pitch)
+        keep = c[-1:] if len({n.pitch % 12 for n in c}) == 1 else c[-4:]
+        out += [(n.on, n.off or n.on + division, n.pitch, n.vel)
+                for n in keep]
+    return sorted(bars), out
+
+
+def _bar_list(bars):
+    """[9, 10, 11, 14] -> '9-11, 14'."""
+    out, run = [], []
+    for b in bars:
+        if run and b == run[-1] + 1:
+            run.append(b)
+            continue
+        if run:
+            out.append(f"{run[0]}-{run[-1]}" if len(run) > 1
+                       else str(run[0]))
+        run = [b]
+    if run:
+        out.append(f"{run[0]}-{run[-1]}" if len(run) > 1 else str(run[0]))
+    return ", ".join(out)
 
 
 def lead_sheet(demo_path, out_path, title=None, composer="", key=None,
@@ -931,22 +1093,56 @@ def lead_sheet(demo_path, out_path, title=None, composer="", key=None,
     find = []
     mid = analyze.parse_midi(demo_path)
     ex = analyze.extract(mid)
-    if dm.mixed_meter():
-        raise SystemExit("chart: this demo changes meter, and a lead sheet "
-                         "reads one meter for now. Bring it in as a demo "
-                         "chart instead (answer no to the lead sheet).")
     meter = (4, 4)
     if ex["timesigs"]:
         _, tn, td = ex["timesigs"][0]
         meter = (tn, td)
+    div = dm.division
+    # ticks are read from an origin where the played meter's bar 1 would
+    # start; zero unless the demo changed meter before he played
+    origin = 0
+    demo_numbers = False
+    if dm.mixed_meter():
+        # 2026-12-02: a medley's later songs, played from deep in a
+        # file whose opening bars are in another meter. A lead sheet reads one meter, so it reads the meter he
+        # played in, provided nothing he played crosses a change
+        segs = dm._segments()
+        all_ns = [n for ns in dm.tracks.values() for n in ns]
+        t_lo = min(n.on for n in all_ns)
+        t_hi = max(n.off or n.on for n in all_ns)
+        inside = [s_ for s_ in segs if s_[0] <= t_lo]
+        t0, tn, td = inside[-1]
+        later = [s_ for s_ in segs if t0 < s_[0] < t_hi]
+        if later or countin and dm.bar_tick(countin + 1) < t0:
+            where = later[0][0] if later else t0
+            raise SystemExit(
+                "chart: this demo changes meter at bar "
+                f"{dm.bar_of(where)}, inside what you played, and a lead "
+                "sheet reads one meter for now. Bring it in as a demo "
+                "chart instead (answer no to the lead sheet).")
+        meter = (tn, td)
+        b0 = dm.bar_of(t0)
+        origin = t0 - (b0 - 1) * (div * 4 * tn // td)
+        first_played = dm.bar_of(t_lo)
+        if not countin or dm.bar_tick(countin + 1) < t0:
+            countin = first_played - 1
+            demo_numbers = True
+            find.append(
+                f"the demo is in {segs[0][1]}/{segs[0][2]} until bar "
+                f"{b0}, then {tn}/{td}; you play from bar {first_played}, "
+                f"so the chart is {tn}/{td} and starts there, numbered "
+                "as the demo numbers it")
     compound = meter[1] == 8 and meter[0] % 3 == 0 and meter[0] > 3
-    q_bpm = 60_000_000 / ex["tempos"][0][1] if ex["tempos"] else 120
-    if tempo is None and ex["tempos"]:
-        q = 60_000_000 / ex["tempos"][0][1]
+    bar_ticks = div * 4 * meter[0] // meter[1]
+    first_tick = dm.bar_tick(1 + int(countin or 0)) if countin else 0
+    # the tempo where the chart starts, not where the file starts
+    q_tempo = [u for t, u in ex["tempos"] if t <= first_tick] or \
+        [u for _t, u in ex["tempos"][:1]]
+    q_bpm = 60_000_000 / q_tempo[-1] if q_tempo else 120
+    if tempo is None and q_tempo:
+        q = 60_000_000 / q_tempo[-1]
         # a 6/8 chart's tempo is the dotted quarter, the one it prints
         tempo = round(q * 2 / 3) if compound else round(q)
-    div = dm.division
-    bar_ticks = div * 4 * meter[0] // meter[1]
     grid = grid_ticks(div, meter)
     slack = div // 8
     barof = lambda t: int((t + slack) // bar_ticks) + 1
@@ -966,6 +1162,26 @@ def lead_sheet(demo_path, out_path, title=None, composer="", key=None,
     tname = (names.get(ti) or "").strip()
     said_track = tname or "the only"
     notes = dm.tracks[ti]
+    # a note with no length is a glitch in the take (a key brushed, a
+    # controller blip), never a chord: 21 of them in one take (2026-12-02)
+    # had turned the last bar's Dbadd9 into "Dbadd9 F@4+"
+    blips = [n for n in notes if (n.off or n.on) - n.on < div // 32]
+    if blips:
+        notes = [n for n in notes if n not in blips]
+        find.append(f"left out {chartc_n(len(blips), 'note')} with no "
+                    "length (keys brushed, not played)")
+    if origin:
+        # read from the played meter's own bar one, so every position
+        # in a bar is the plain distance from its barline
+        import copy
+        shifted = []
+        for n in notes:
+            c = copy.copy(n)
+            c.on -= origin
+            if c.off is not None:
+                c.off -= origin
+            shifted.append(c)
+        notes = shifted
     share = chordiness(notes, div)
     if share < 0.5:
         find.append(f'"{said_track}" plays more lines than chords '
@@ -982,11 +1198,13 @@ def lead_sheet(demo_path, out_path, title=None, composer="", key=None,
         last -= 1
     events = chord_events(notes, div, meter, barof, first, last,
                           names=spell)
-    secs, mfind = form_from_markers(demo_path, div, barof, first, last)
+    secs, mfind = form_from_markers(demo_path, div,
+                                    lambda t: barof(t - origin),
+                                    first, last)
     find += mfind
 
     def page(b):
-        return b - first + 1
+        return b if demo_numbers else b - first + 1
     lines = [f"# Lead sheet from {os.path.basename(demo_path)}: chords "
              f'read from the "{said_track}" track, form from its',
              "# markers. Every chord and every word below is plain chart "
@@ -1007,6 +1225,10 @@ def lead_sheet(demo_path, out_path, title=None, composer="", key=None,
     ).replace(os.sep, "/"))
     if countin:
         lines.append(f"countin: {countin}")
+    if demo_numbers:
+        # the pages count the way his session does: a medley's later
+        # songs keep the medley's bar numbers
+        lines.append("numbering: demo")
     # an unnamed track is found as the demo's only track, never by a
     # made-up name the demo reader cannot match
     # 2026-11-06, his A Flower read: with a bass split off, the keyboard
@@ -1031,7 +1253,13 @@ def lead_sheet(demo_path, out_path, title=None, composer="", key=None,
                         "split again")
         else:
             import smf
-            smf.write(path, ns, div, q_bpm, ts=meter, name=role)
+            # back on the demo's own clock and meter map, so its bar N
+            # is the demo's bar N
+            ns = [(on + origin, off + origin, p_, v)
+                  for on, off, p_, v in ns]
+            ts = [(t, n_, d_) for t, n_, d_ in dm._segments()] \
+                if origin else meter
+            smf.write(path, ns, div, q_bpm, ts=ts, name=role)
             find.append(f"{said}: {chartc_n(len(ns), 'note')} in {fname}")
         return fname
     if reads:
@@ -1064,24 +1292,20 @@ def lead_sheet(demo_path, out_path, title=None, composer="", key=None,
             boct == "auto" and ps and ps[len(ps) // 2] >= 43)
         if drop:
             # a piano left hand's roots sit an octave above where a
-            # bass plays them: each bar goes down an octave unless that
-            # takes it under the bass's lowest string, and then the
-            # whole bar stays where he played it, so no single note jumps
-            low = {}
-            for n in bns:
-                k = n[0] // bar_ticks
-                low[k] = min(low.get(k, 999), n[2])
-            up = {k for k, p_ in low.items() if p_ - 12 < floor}
-            bns = [(on, off, p_ if on // bar_ticks in up else p_ - 12, v)
-                   for on, off, p_, v in bns]
-            kept = sorted(page(k + 1) for k in up)
+            # bass plays them, so the line comes down an octave, note by
+            # note the way a bassist would choose: low where the string
+            # reaches, and never a leap the line did not make
+            bns, kept = bass_octaves(bns, floor, division=div,
+                                     bar_ticks=bar_ticks)
+            kept = sorted({page(k + 1) for k in
+                           (on // bar_ticks for on in kept)})
             find.append(f"{bl} plays your lowest notes an octave down, "
                         "where a bass sits"
-                        + (", except bar" + ("s " if len(kept) > 1
-                                             else " ")
-                           + ", ".join(map(str, kept))
-                           + f", left where you played them so a "
-                           f"{binst}'s lowest string reaches"
+                        + (", staying up in bar" + ("s " if len(kept) > 1
+                                                    else " ")
+                           + _bar_list(kept)
+                           + f" where the line goes under a {binst}'s "
+                           "lowest string, or would jump to get there"
                            if kept else "")
                         + "; say 'bass as played' to keep your octave")
         elif boct == "as played":
@@ -1095,13 +1319,32 @@ def lead_sheet(demo_path, out_path, title=None, composer="", key=None,
         find.append(f"{bl} part: {binst} — the line needs {need}")
         line = f'  {bl} = {binst}, demo "{fname}"'
         split_lines.append(line)
+        uni_bars, uni_notes = unison_lines(notes, div, barof)
         for r in compers:
             cl, ci, _cs, _co = roles[r]
-            split_lines.append(f"  {cl}" + (f" = {ci}" if ci != cl
-                                            else ""))
-            find.append(f"{cl} ({ci}) reads the changes and comps; the "
-                        f"{part} part prints your voicings")
+            if uni_bars:
+                # his unison lines: the comper plays them with him, the
+                # rest of the tune on the changes
+                fname = keep_or_write(cl, uni_notes,
+                                      f"{cl} plays your unison lines "
+                                      "with you")
+                split_lines.append(f"  {cl}" + (f" = {ci}" if ci != cl
+                                                else "")
+                                   + f', demo "{fname}"')
+                find.append(f"{cl} ({ci}) reads the changes and comps, "
+                            "and plays your unison line"
+                            + ("s" if len(uni_bars) > 1 else "")
+                            + " with you in bar"
+                            + ("s " if len(uni_bars) > 1 else " ")
+                            + _bar_list([page(b) for b in uni_bars])
+                            + f"; the {part} part prints your voicings")
+            else:
+                split_lines.append(f"  {cl}" + (f" = {ci}" if ci != cl
+                                                else ""))
+                find.append(f"{cl} ({ci}) reads the changes and comps; "
+                            f"the {part} part prints your voicings")
     else:
+        uni_bars = []
         band = f"  {part}" + (f', demo "{tname}"' if tname else "") + \
             ", one staff"
         split_lines = []
@@ -1203,10 +1446,33 @@ def lead_sheet(demo_path, out_path, title=None, composer="", key=None,
         if mode != "tacet" and split:
             # the bass lifts the same demo bars the section plays, a
             # second ending told where it prints; a comper reads changes
+            # a unison bar inside this section, where it prints
+            uni_here, at_ = [], 1
+            for a, b in played:
+                uni_here += [(u, at_ + u - a) for u in uni_bars
+                             if a <= u <= b]
+                at_ += b - a + 1
+            # neighbouring bars are one line: one lift, one word
+            spans_ = []
+            for u, k in uni_here:
+                if spans_ and u == spans_[-1][1] + 1 and \
+                        k == spans_[-1][2] + u - spans_[-1][0]:
+                    spans_[-1][1] = u
+                else:
+                    spans_.append([u, u, k])
             for role in split:
-                lines.append(f"  {roles[role][0]}: "
-                             + (", ".join(runs) if role in basses
-                                else "groove"))
+                if role in basses:
+                    # a bass reads the eighth grid, his left hand's key
+                    # lengths smoothed; runs stay as played (chartdemo
+                    # _simplify)
+                    lines.append(f"  {roles[role][0]}: " + ", ".join(runs)
+                                 + ", simplified")
+                    continue
+                lines.append(f"  {roles[role][0]}: groove" + "".join(
+                    f", from demo bars {a}" + (f"-{b}" if b > a else "")
+                    + f" at bar {k}" for a, b, k in spans_))
+            for _a, _b, k in spans_:
+                lines.append(f'  at bar {k}: text "unison"')
         if not s.get("split"):
             more, said = section_extras(s, lo, n, first)
             lines += more

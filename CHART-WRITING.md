@@ -1373,8 +1373,11 @@ whether to make a lead sheet; say yes and it writes one:
   same chord again prints nothing new.
 - **The markers are the form.** A marker's first word names the
   section: a letter (`a` is letter A), a number, or a word like Intro,
-  Verse, Chorus, Bridge, Solo, Outro. Two of the same name become A and
-  A2.
+  Verse, Chorus, Bridge, Solo, Outro, Transition. Two of the same name
+  become A and A2. A song title works too: a marker of a few plain
+  words starting with a capital, like `Morning Song`, starts a section
+  named by those words, which is how a medley marks where each song
+  begins.
 - **The rest of the marker says what happens there**, in the words you'd
   use, separated by commas or a colon: `B chorus: hits, repeat 2x`.
 
@@ -1403,6 +1406,21 @@ whether to make a lead sheet; say yes and it writes one:
   played`: the page shows slashes or kicks, and what you hear is what
   you played into the demo. Say `comp` in a marker to hand that
   section to Copyist's band instead.
+- **Start anywhere in the demo.** If your chords start in bar 61 of a
+  longer take, the chart starts there, and the page keeps the demo's
+  bar numbers (`numbering: demo`), so bar 61 is bar 61 for everyone.
+  A meter change in the bars before you start playing doesn't matter.
+- **Split it for a band.** Say who plays it (`bass, guitar` or `bass,
+  piano`) and the piano reads your own voicings, the bass your lowest
+  notes, and the guitar the changes. The bass comes down an octave
+  where a bass sits, note by note, but a bar its low string can't reach
+  stays up whole, so the line never jumps mid-bar; say `bass as played`
+  to keep your octave. A bass you're holding under right-hand chords (a
+  pedal) stays the bass's.
+- **Unison lines reach everyone.** Where you play a line in octaves
+  with nothing else sounding, the guitar's slashes give way to the line
+  itself in those bars, marked "unison", and the bass's part keeps its
+  sixteenth runs as played even when the rest of it is simplified.
 - It prints on **one staff**, the way a lead sheet does (a band line's
   `one staff` does that for any keyboard part), and tells you which
   sections have the same changes as an earlier one, in case you want to

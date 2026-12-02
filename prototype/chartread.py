@@ -351,7 +351,8 @@ def part_section(plan, label, chord_parts, figures=None):
                              "— the same line, written for you.")
             lo, hi = item['res']['bars']
             if item.get('page_bars'):
-                lo, hi = item['res']['at'], item['res']['at'] + hi - lo
+                lo = item['res']['at'] + item['res'].get('spoken_shift', 0)
+                hi = lo + item['res']['bars'][1] - item['res']['bars'][0]
             words = {'strong-accent': 'marcato — short and fat',
                      'staccato': 'staccato', 'tenuto': 'tenuto — full value',
                      'accent': 'accented'}
@@ -578,7 +579,8 @@ def main():
         for item in resolved[l]:
             if a.bars == 'page':
                 # the printed numbers, everywhere this part is said
-                item['res']['spoken_shift'] = 0
+                item['res']['spoken_shift'] = \
+                    chartc.page_offset(hdr) or 0
                 item['page_bars'] = True
             item['concert_fifths'] = chartc.key_at(
                 chart.get('keys') or [(1, key)], item['res']['at'])[0]
@@ -651,7 +653,11 @@ def main():
                    + (f", {kind}" if kind else "") + ". "
                    f"{len(plans)} {'section' if len(plans) == 1 else 'sections'}, "
                    f"{total} bars.")
-        if int(hdr.get('countin', 0)):
+        poff = chartc.page_offset(hdr) or 0
+        if poff and a.bars == 'page':
+            out.append(f"Bar numbers here are the printed page's, from "
+                       f"{poff + 1}, the way the demo counts.")
+        elif int(hdr.get('countin', 0)):
             out.append("Bar numbers here are the printed page's, from "
                        "one." if a.bars == 'page' else
                        "Bar numbers here are your DAW's, count-in "

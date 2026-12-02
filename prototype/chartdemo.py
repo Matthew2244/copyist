@@ -630,19 +630,39 @@ def _simplify(tl, raw, n_units):
     """DESIGN.md 11 'simplified': the phrase survives, the ornament
     noise goes. A note shorter than a sixteenth is absorbed, onsets
     land on the eighth grid, ends re-truncate at the next onset.
-    Returns (timeline, raw, ornaments_dropped)."""
+    Returns (timeline, raw, ornaments_dropped, run_beats).
+
+    A run is not noise: three onsets or more in a row, each a sixteenth
+    from the last (give or take), stay as played on the sixteenth grid,
+    short gates and all, and run_beats names the beats they sit in so
+    the grid there stays sixteenths (2026-12-02: a bass's unison run
+    in sixteenths had
+    come out as eighth-note pairs)."""
     E = DIV // 2
+    S = DIV // 4
+    order = sorted(tl)
+    runs = set()
+    k = 0
+    while k < len(order):
+        j = k
+        while j + 1 < len(order) and \
+                S - S // 4 <= order[j + 1][0] - order[j][0] < E - S // 4:
+            j += 1
+        if j - k + 1 >= 3:
+            runs.update(order[i][0] for i in range(k, j + 1))
+        k = j + 1 if j > k else k + 1
     dropped, kept = 0, []
     for s, e, ps in tl:
-        if e - s < DIV // 4:
+        if e - s < DIV // 4 and s not in runs:
             dropped += 1
             continue
         vel = raw.get(s, (s, e, 84))[2]
         kept.append([s, e, ps, vel])
     out = []
     for s, e, ps, vel in kept:
-        ns = int(round(s / E)) * E
-        ne = max(int(round(e / E)) * E, ns + E)
+        g = S if s in runs else E
+        ns = int(round(s / g)) * g
+        ne = max(int(round(e / g)) * g, ns + g)
         if out and out[-1][0] == ns:
             out[-1][2] = sorted(set(out[-1][2] + ps))
             out[-1][1] = max(out[-1][1], ne)
@@ -652,7 +672,8 @@ def _simplify(tl, raw, n_units):
         out[i][1] = min(out[i][1], out[i + 1][0])
     tl2 = [(s, e, ps) for s, e, ps, _ in out if e > s]
     raw2 = {s: (s, e, v) for (s, e, ps, v), t in zip(out, tl2)}
-    return tl2, raw2, dropped
+    run_beats = {int(round(s / S)) * S // DIV for s in runs}
+    return tl2, raw2, dropped, run_beats
 
 
 def _pedals(evts, n_units):
@@ -1520,10 +1541,13 @@ def resolve_range(demo, track_name, bar_lo, bar_hi, at_bar, *,
         drum_cap = cap
 
     if detail == 'simplified':
-        timeline, raw, dropped = _simplify(timeline, raw, n_units)
+        timeline, raw, dropped, run_beats = _simplify(timeline, raw,
+                                                      n_units)
         find.add(f"{part_label}: {lift} simplified — "
                  + (f"{dropped} ornament(s) absorbed, " if dropped else "")
-                 + "the rhythm smoothed to the eighth")
+                 + "the rhythm smoothed to the eighth"
+                 + (", sixteenth runs kept as played" if run_beats
+                    else ""))
 
     # The same phrase gets the same cutoff. A repeated sustained note at
     # the same bar position and pitch whose gates differed slightly in
@@ -1667,7 +1691,8 @@ def resolve_range(demo, track_name, bar_lo, bar_hi, at_bar, *,
     n_beats = (bar_hi - bar_lo + 1) * bar_beats(bar_ticks) + 1
     grids_chart = {b: grids.get(b, default_sub) for b in range(n_beats)}
     if detail == 'simplified':
-        grids_chart = {b: 2 for b in range(n_beats)}
+        grids_chart = {b: 4 if b in run_beats else 2
+                       for b in range(n_beats)}
 
     # ---- dynamics from the expression pedal (CC 11): one mark per level
     # change, judged by each bar's median, printed only on bars that play
@@ -2179,6 +2204,27 @@ def _half_triplets(grids, b, bar=BAR):
             and beat_end(b, bar) - beat_start(b, bar) == DIV)
 
 
+def _held_beats_binary(grids, start, end, bar=BAR):
+    """A beat this note or rest fills from line to line has nothing
+    inside it to count, so it reads plain whatever grid the bar was
+    given: a note held through beats 2-4 of a 'sixteenth triplets' bar
+    is a dotted half, not six tied eighths, and two silent beats are a
+    half rest, not four eighth rests."""
+    held = []
+    b = beat_of(start, bar)
+    while beat_start(b, bar) < end:
+        if (beat_start(b, bar) >= start and beat_end(b, bar) <= end
+                and _is_tuplet(grids, b)):
+            held.append(b)
+        b += 1
+    if not held:
+        return grids
+    g = dict(grids)
+    for b in held:
+        g[b] = 4
+    return g
+
+
 def _pieces(start, end, grids, bar=BAR):
     """Cut a span at barlines always, and at beat boundaries around any
     tuplet beat, so every piece lives in exactly one naming regime."""
@@ -2298,6 +2344,7 @@ def _emit(out, at_bar, start, end, pitches, table, grids, artic, transpose,
           trill=None, trem=None, strokes=None, verses=None, accent=None):
     staff_xml = f'        <staff>{staff}</staff>\n' if staff else ''
     strokes = strokes or {}
+    grids = _held_beats_binary(grids, start, end, bar)
     pieces = _show_beats(_pieces(start, end, grids, bar), grids, bar,
                          pitches is None)
     if trill and trill.get('form') == 'trem' and pitches \
@@ -2311,7 +2358,11 @@ def _emit(out, at_bar, start, end, pitches, table, grids, artic, transpose,
         bar_no = at_bar + a // bar
         if bar_no not in out:
             continue
-        if isinstance(table, KeyedTable):
+        if isinstance(table, KeyedTable) and pi == 0:
+            # a note is spelled where it starts, and every tied piece
+            # after keeps that letter: a chord changing under a held
+            # note had re-spelled it, tying C flat into B natural with
+            # no natural sign (2026-12-02)
             table.at = bar_no
             table.beat = (a % bar) / DIV + 1
         first, last = pi == 0, pi == len(pieces) - 1

@@ -9994,7 +9994,7 @@ def check_lead_sheet_ballad_voicings():
               for n in sorted(t, key=lambda n: n.on)]
         check("a bar that would go under the low E keeps its octave",
               lp == [36, 41, 45, 34] * 2
-              and any("except bars 2, 3, 4," in f for f in f4), (lp, f4))
+              and any("staying up in bars 2-4" in f for f in f4), (lp, f4))
         text2, find2 = chartlead.lead_sheet(demo, out, title="B", key="F",
                                             split=["bass", "guitar"])
         check("an existing split file is kept, and said",
@@ -10589,6 +10589,131 @@ def check_streamline():
           f"{20 * math.log10(err / pk) if err else 'exact'} dB")
 
 
+def check_medley_round():
+    """2026-12-02: a lead sheet read from the middle of a longer demo.
+    The take's early bars are in another meter, the chords start many
+    bars in, and the page keeps the demo's bar numbers. Song titles in
+    markers start sections, a line played in octaves reaches the comper,
+    the bass line picks its octave note by note without splitting a bar,
+    a bass run in sixteenths survives 'simplified', and the arranger
+    credit prints as one. Synthetic material only."""
+    import tempfile
+    import subprocess
+    from collections import namedtuple
+    import chartlead
+    import chartc
+    import smf
+    print("\n== medley round: a lead sheet from the middle of a demo ==")
+    tl = chartlead._title_like
+    check("a capitalized marker of plain words is a title",
+          tl("Even Song") and tl("Great Big Thing") and tl("Outro")
+          and not tl("hits on 4") and not tl("verse 2")
+          and not tl("Verse 2"))
+    po = chartc.page_offset
+    check("numbering: page, demo (the count-in), from N",
+          po({}) == 0 and po({"numbering": "demo", "countin": 60}) == 60
+          and po({"numbering": "from 33"}) == 32
+          and po({"numbering": "sideways"}) is None)
+    N = namedtuple("N", "on off pitch vel")
+    div = 480
+    # bar 1: a chord; bar 2: F Bb C in octaves, then a chord again
+    ns = [N(0, 1800, p, 90) for p in (41, 57, 60, 65)]
+    for k, pc in enumerate((53, 58, 60)):
+        ns += [N(1920 + k * 480, 1920 + k * 480 + 400, pc, 90),
+               N(1920 + k * 480, 1920 + k * 480 + 400, pc + 12, 90)]
+    ns += [N(3360, 3800, p, 90) for p in (41, 57, 60, 65)]
+    bars, uni = chartlead.unison_lines(ns, div,
+                                       lambda t: t // 1920 + 1)
+    check("a line in octaves is found, and its bar named",
+          bars == [2] and [p for _o, _f, p, _v in uni][:3] ==
+          [65, 70, 72], (bars, uni))
+    # a left hand an octave above bass range drops; a bar that needs a
+    # note under the low E stays up whole, never split mid-bar
+    line = [(0, 400, 48, 90), (480, 900, 53, 90), (960, 1400, 57, 90),
+            (1440, 1900, 46, 90),
+            (1920, 2300, 36, 90), (2400, 2800, 41, 90),
+            (2880, 3300, 45, 90), (3360, 3800, 34, 90)]
+    out, kept = chartlead.bass_octaves(line, 28, division=div,
+                                       bar_ticks=1920)
+    check("the bass drops where it can, and a bar it can't stays whole",
+          [p for _o, _f, p, _v in out] == [36, 41, 45, 34,
+                                           36, 41, 45, 34]
+          and kept == [1920, 2400, 2880, 3360], (out, kept))
+    with tempfile.TemporaryDirectory() as tmp:
+        bar64, bar44 = 6 * div, 4 * div
+        # two bars of 6/4 nobody plays in, then 4/4; the chords start
+        # in the demo's bar 5
+        start = 2 * bar64 + 2 * bar44
+        notes = []
+        for k, (root, top) in enumerate(((41, (57, 60, 65)),
+                                         (46, (58, 62, 65)),
+                                         (48, (58, 64, 67)),
+                                         (41, (57, 60, 65)))):
+            t = start + k * bar44
+            if k == 2:
+                # a bass run in sixteenths with the chord after it
+                # in octaves, the way a two-hand unison run is played
+                for j, p in enumerate((36, 38, 39, 41)):
+                    notes += [(t + j * 120, t + j * 120 + 100, q, 90)
+                              for q in (p, p + 12)]
+                t2 = t + 2 * div
+                notes += [(t2, t2 + 900, p, 90) for p in (36,) + top]
+                continue
+            notes += [(t, t + 1800, p, 90) for p in (root,) + top]
+        demo = os.path.join(tmp, "med.mid")
+        smf.write(demo, notes, div, 90, name="Pianoteq 8",
+                  ts=[(0, 6, 4), (2 * bar64, 4, 4)],
+                  markers=[(start, "Second Song")])
+        out = os.path.join(tmp, "med.chart")
+        text, find = chartlead.lead_sheet(demo, out, title="Med",
+                                          key="F",
+                                          split=["bass", "guitar"])
+        check("a meter change before the played bars is no refusal",
+              "countin: 4" in text and "numbering: demo" in text
+              and "meter: 4/4" in text, text[:600])
+        check("a title marker names its section",
+              "section Second Song, 4 bars" in text, text)
+        check("bass lines read simplified",
+              "bass: from demo bars 5-8, simplified" in text, text)
+        text = text.replace("title: Med", "title: Med\narranger: Pat Doe")
+        with open(out, "w") as f:
+            f.write(text)
+        run = subprocess.run([sys.executable, os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "chart.py"),
+            out, "build", "--no-listen"], capture_output=True, text=True)
+        check("the medley lead sheet builds", run.returncode == 0,
+              run.stdout[-400:] + run.stderr[-400:])
+        xml = bx = ""
+        for root, _d, files in os.walk(tmp):
+            for f in files:
+                if f.endswith("piano.musicxml"):
+                    xml = open(os.path.join(root, f)).read()
+                if f.endswith("bass.musicxml"):
+                    bx = open(os.path.join(root, f)).read()
+        check("the page keeps the demo's bar numbers",
+              '<measure number="5"' in xml
+              and '<measure number="1"' not in xml, xml[:300])
+        check("the run keeps its sixteenths under simplified",
+              bx.count("<type>16th</type>") >= 4, bx[:300])
+        import chartengrave
+
+        class Page:
+            said = []
+
+            def text(self, *a, **k):
+                self.said.append(a[2] if len(a) > 2 else k.get("s"))
+
+            def __getattr__(self, name):
+                return lambda *a, **k: None
+        pg = Page()
+        try:
+            chartengrave.title_block(pg, xml, 612, 792, 40)
+        except Exception as e:      # the check below says what it saw
+            pg.said.append(repr(e))
+        check("the arranger prints as an arranger",
+              "Arr. Pat Doe" in pg.said, pg.said)
+
+
 if __name__ == "__main__":
     print("\ninvariants")
     check_duration_algebra()
@@ -10664,6 +10789,7 @@ if __name__ == "__main__":
     check_streamline()
     check_flower_read()
     check_lead_sheet_from_markers()
+    check_medley_round()
     check_lead_sheet_ballad_voicings()
     check_lead_sheet_repeats()
     check_braille_chord_gap()

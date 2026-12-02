@@ -1790,8 +1790,12 @@ def main():
         try:
             xml = open(score, encoding='utf-8').read() if score else ''
             part = re.search(r'<part\b.*?</part>', xml, re.S)
-            last = len(re.findall(r'<measure\b', part.group(0))) \
-                if part else 0
+            # the last printed number: a chart numbered like its demo
+            # starts past one (numbering: demo)
+            nums = [int(n) for n in re.findall(
+                r'<measure\b[^>]*\bnumber="(\d+)"', part.group(0))] \
+                if part else []
+            last = max(nums, default=0)
         except OSError:
             last = 0
         if last and rng[0] > last:
@@ -2083,7 +2087,8 @@ def main():
                     "ffmpeg gets it.")
             else:
                 countin = int(chart['header'].get('countin', 0))
-                printed = max(1, args.from_bar - countin)
+                off = chartc.page_offset(chart['header']) or 0
+                printed = max(1 + off, args.from_bar - countin + off)
                 # the player's own walk: repeats and voltas included,
                 # and by construction it matches the rendered audio
                 seconds = chartaudio.first_bar_seconds(listen_src,

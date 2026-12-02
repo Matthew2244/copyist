@@ -2090,7 +2090,13 @@ def title_block(pdf, xml, w, h, m, k=1.0):
     for line in (creators.get('composer'),
                  ('Lyrics by ' + creators['lyricist'])
                  if creators.get('lyricist') else None,
-                 creators.get('arranger')):
+                 # an arranger is credited as one: a name alone under
+                 # the composer read as a second composer, and alone it
+                 # read as the composer (2026-12-02)
+                 (creators['arranger'] if re.match(
+                     r'(?i)arr\b|arranged', creators['arranger'])
+                  else 'Arr. ' + creators['arranger'])
+                 if creators.get('arranger') else None):
         if line:
             pdf.text(w - m, ry, line, size=9.5 * k, font='H',
                      right=True)
@@ -2164,9 +2170,13 @@ def draw_wedge(pdf, x1, x2, y, kind, open_left=False,
 def chord_height(meas, top, state):
     """Where a bar's changes print: above the staff, and above any note
     that climbs over it — a bass part's whole note on a ledger line
-    once wore its Dm like a hat (Arco Test, 2026-09-28)."""
+    once wore its Dm like a hat (Arco Test, 2026-09-28). A bar with
+    words in the header lane and no changes lifts only as far as the
+    words need, counting a tie or slur arc over a high note (Subway
+    Psalm trumpet 1, bar 92: 'scene 3' printed through the slur)."""
     y = top + 1.5 * SP
-    if not meas['chords']:
+    words_only = not meas['chords'] and bool(meas['texts'])
+    if not meas['chords'] and not words_only:
         return y
     for _p, ns, st_, _v in meas['events']:
         if st_ != 1:
@@ -2174,6 +2184,8 @@ def chord_height(meas, top, state):
         # a chord's accent is drawn over the chord, whichever of its
         # notes the file hung it on (Matt's Blues bar 143)
         marked = any(getattr(n, 'marks', None) for n in ns)
+        arced = any(getattr(n, 'tie_start', False)
+                    or getattr(n, 'slur_start', False) for n in ns)
         for n in ns:
             if n.rest or not getattr(n, 'step', None):
                 continue
@@ -2183,7 +2195,13 @@ def chord_height(meas, top, state):
                 ink += 3.5 * SP
             elif marked:
                 ink += 1.8 * SP      # an accent or marcato over the head
-            y = max(y, ink + 1.3 * SP)
+            elif arced and words_only:
+                ink += 1.6 * SP      # the arc over a stem-down head
+            if words_only:
+                # the words' baseline sits 3.3 spaces over the changes'
+                y = max(y, ink + 0.9 * SP - 3.3 * SP)
+            else:
+                y = max(y, ink + 1.3 * SP)
     return y
 
 
@@ -2369,29 +2387,37 @@ def draw_measure(pdf, meas, x0, tops, width, first_in_system=False,
                  'mp': 'dynMP', 'pp': 'dynPP', 'ff': 'dynFF',
                  'sfz': 'dynSFZ', 'fp': 'dynFP'}
     dyn_staff = meas.get('dyn_staff') or []
-    for di, (pos, mark) in enumerate(meas['dyn']):
-        # a choir's dynamics sit under the staff they are sung on (the
-        # soprano's mf under the upper staff, the bass's p under the
-        # lower), between the staff and its words; anything else keeps
-        # the lane under the part's last staff
-        dst = dyn_staff[di] if di < len(dyn_staff) else None
-        dy_ = bottom_y - 2.6 * SP
-        if (meas.get('_choir') or meas.get('_satb')) and dst and \
-                dst < len(tops):
-            dy_ = tops[dst - 1] - STAFF - 2.6 * SP
-        g = DYN_GLYPH.get(mark)
-        if g and pdf.glyph(xat(pos), dy_, g, 4 * SP):
-            continue
-        # anything else — sf, fz, rf, ppp, sfp, fffff — letter by letter
-        # from the font's own dynamic alphabet
-        dx = xat(pos)
-        if all(pdf.music and pdf.music.gids.get('dyn_' + ch)
-               for ch in mark):
-            for ch in mark:
-                pdf.glyph(dx, dy_, 'dyn_' + ch, 4 * SP)
-                dx += pdf.gw('dyn_' + ch, 4 * SP) * 0.92
-        else:
-            pdf.text(dx, dy_, mark, size=11, font='TBI')
+    def _dynamics(tup_lows):
+        # drawn after the notes, so a dynamic under a tuplet group
+        # drops below that group's bracket instead of sitting on its
+        # number (Subway Psalm bar 63: sfz printed through a 3)
+        for di, (pos, mark) in enumerate(meas['dyn']):
+            # a choir's dynamics sit under the staff they are sung on (the
+            # soprano's mf under the upper staff, the bass's p under the
+            # lower), between the staff and its words; anything else keeps
+            # the lane under the part's last staff
+            dst = dyn_staff[di] if di < len(dyn_staff) else None
+            dy_ = bottom_y - 2.6 * SP
+            if (meas.get('_choir') or meas.get('_satb')) and dst and \
+                    dst < len(tops):
+                dy_ = tops[dst - 1] - STAFF - 2.6 * SP
+            dx0 = xat(pos)
+            for xa, xb, ly in tup_lows:
+                if xa - 3.2 * SP < dx0 < xb + 0.4 * SP:
+                    dy_ = min(dy_, ly - 1.7 * SP)
+            g = DYN_GLYPH.get(mark)
+            if g and pdf.glyph(xat(pos), dy_, g, 4 * SP):
+                continue
+            # anything else — sf, fz, rf, ppp, sfp, fffff — letter by letter
+            # from the font's own dynamic alphabet
+            dx = xat(pos)
+            if all(pdf.music and pdf.music.gids.get('dyn_' + ch)
+                   for ch in mark):
+                for ch in mark:
+                    pdf.glyph(dx, dy_, 'dyn_' + ch, 4 * SP)
+                    dx += pdf.gw('dyn_' + ch, 4 * SP) * 0.92
+            else:
+                pdf.text(dx, dy_, mark, size=11, font='TBI')
 
     low = bottom_y
     for _p, ns, st_, _v in meas['events']:
@@ -2442,6 +2468,7 @@ def draw_measure(pdf, meas, x0, tops, width, first_in_system=False,
             # drummers keep their place in a long stretch of time
             pdf.text(mx, top + 1.6 * SP, f"({meas['simile']})",
                      size=8.5, font='H', center=True)
+        _dynamics([])
         draw_barline(pdf, meas, x0, tops, width)
         draw_ending(pdf, meas, x0, top, width)
         draw_measure_number(pdf, meas, x0, top)
@@ -2458,6 +2485,7 @@ def draw_measure(pdf, meas, x0, tops, width, first_in_system=False,
         carry = {}
     shifts = voice_shifts(pdf, streams, voices_of, state)
     acc_shifts = acc_columns(pdf, streams, voices_of, shifts)
+    tup_lows = []
     for (staff, voice), evs in streams.items():
         stop = tops[min(staff, len(tops)) - 1]
         two = len(voices_of[staff]) > 1
@@ -2484,8 +2512,10 @@ def draw_measure(pdf, meas, x0, tops, width, first_in_system=False,
                     carry.setdefault((staff, voice), []),
                     shift=shifts.get((staff, voice)),
                     all_rests=bool(meas.get('_satb')),
-                    acc_shift=acc_shifts.get((staff, voice)))
+                    acc_shift=acc_shifts.get((staff, voice)),
+                    tup_lows=tup_lows)
 
+    _dynamics(tup_lows)
     draw_barline(pdf, meas, x0, tops, width)
     draw_ending(pdf, meas, x0, top, width)
     draw_measure_number(pdf, meas, x0, top)
@@ -2586,12 +2616,13 @@ def acc_columns(pdf, streams, voices_of, shifts):
 
 def draw_stream(pdf, events, top, clef, beat_len, xat, x0, width,
                 forced, bottom_y, opens=None, shift=None,
-                all_rests=False, acc_shift=None):
+                all_rests=False, acc_shift=None, tup_lows=None):
     """One voice on one staff: heads, stems, beams, ties, words.
     `opens` carries unclosed ties and slurs between measures, so an
     arc across a barline is one true curve, not a hint. `shift` moves
     a head sideways where another voice's head is in the way;
     `bottom_y` is the line the words hang from."""
+    _BEAM_TIPS.clear()
     if shift:
         xat0 = xat
 
@@ -2816,7 +2847,13 @@ def draw_stream(pdf, events, top, clef, beat_len, xat, x0, width,
             or next(([n.artic] for n in notes if n.artic), [])
         for mk in marks:
             if mk in BEND_MARKS:
-                ay = (min(ys) - 2.2 * SP) if up else (max(ys) + 1.6 * SP)
+                # a bend leaves or lands on the head itself: a scoop
+                # rises into the lowest note, a plop drops onto the
+                # top one, a doit leaves the top, a fall the bottom.
+                # Placed by stem side it hung two spaces off the note
+                # (Subway Psalm bar 59: a scoop floating under the staff)
+                ay = max(ys) if mk in ('plop', 'doit', 'doit-short') \
+                    else min(ys)
                 acx = cx
                 if mk in ('falloff', 'doit', 'doit-short') and n0.dots:
                     acx = dot_x - SP     # off the end, past the dots
@@ -3039,8 +3076,14 @@ def draw_stream(pdf, events, top, clef, beat_len, xat, x0, width,
                 ti_['beamed'] = True
     flush_beam(pdf, pend_beam)
     for ti_ in tup_info.values():
-        draw_tuplet_bracket(pdf, ti_, [xat(events[g][0])
-                                       for g in ti_['grp']], top)
+        gx = [xat(events[g][0]) for g in ti_['grp']]
+        for bx, by, bup in _BEAM_TIPS:
+            if min(gx) - SP <= bx <= max(gx) + 1.6 * SP:
+                (ti_['hi'] if bup else ti_['lo']).append(by)
+        low_ = draw_tuplet_bracket(pdf, ti_, [xat(events[g][0])
+                                              for g in ti_['grp']], top)
+        if low_ and tup_lows is not None:
+            tup_lows.append(low_)
     ott = [(xat(pos), pos, notes[0].ott) for pos, notes in events
            if not notes[0].rest and notes[0].ott]
     if ott:
@@ -3315,6 +3358,14 @@ def draw_tuplet_bracket(pdf, ti, xs, top):
         pdf.line(xb, y, xb, y + hook, w=0.7)
     # the digit sits centred on the line's height
     pdf.text(mid, y - 0.3 * size, label, size=size, font='HO', center=True)
+    if not above:
+        return (xa, xb, min(y, y - 0.3 * size))
+
+
+# where each beamed stem really ends, for the tuplet brackets drawn
+# after the beams: a beam shared by two sixteenth-triplet halves runs
+# past the second half's own stem tips (Subway Psalm bar 63)
+_BEAM_TIPS = []
 
 
 def flush_beam(pdf, group):
@@ -3337,6 +3388,7 @@ def flush_beam(pdf, group):
     d = 1 if up else -1
     for g in group:                       # stems reach the slanted beam
         pdf.line(g[0], g[1] - d * 2.5 * SP, g[0], beam_y(g[0]), w=1.1)
+        _BEAM_TIPS.append((g[0], beam_y(g[0]), up))
     thick, step = 0.5 * SP, 0.75 * SP    # a quarter space between beams
 
     def slab(xa, xb, off):
