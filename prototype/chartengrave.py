@@ -2202,7 +2202,30 @@ def chord_height(meas, top, state):
                 y = max(y, ink + 0.9 * SP - 3.3 * SP)
             else:
                 y = max(y, ink + 1.3 * SP)
+    # a hold over the bar sits under the changes, never through them
+    # (a last chord had worn its fermata over its symbol, 2026-12-02)
+    clef = state['clefs'].get(1, 'G')
+    for p_, ns, st_, _v in meas['events']:
+        if st_ != 1 or not any(getattr(n, 'fermata', False) for n in ns):
+            continue
+        ys = [top - STAFF + step_pos(n.step, n.octave, clef) * SP / 2
+              for n in ns if not n.rest and getattr(n, 'step', None)]
+        fy = fermata_y(top, ys or None, 0 if p_ == 0 else 1e9)
+        y = max(y, fy + (2.7 if not words_only else -0.6) * SP)
     return y
+
+
+def fermata_y(top, ys, dx):
+    """The fermata's baseline: over the staff, over the highest head
+    (ys, None for a rest), and over the bar number when the held note
+    opens the bar (dx, its distance from the barline, under 5 spaces):
+    a last bar's number had printed inside the arch."""
+    fy = top + 0.9 * SP
+    if ys:
+        fy = max(fy, max(ys) + 2.4 * SP)
+    if dx < 5 * SP:
+        fy = max(fy, top + 2.0 * SP)
+    return fy
 
 
 def draw_measure(pdf, meas, x0, tops, width, first_in_system=False,
@@ -2739,7 +2762,7 @@ def draw_stream(pdf, events, top, clef, beat_len, xat, x0, width,
                 dot_x += 3.4
             if getattr(n0, 'fermata', False):
                 # the phrase-end hold sits over the silence too
-                fy = top + 0.9 * SP
+                fy = fermata_y(top, None, cx - x0)
                 if not pdf.glyph(cx - 1.2 * SP, fy, 'fermata', 4 * SP):
                     pdf.line(cx - 1.6 * SP, fy, cx, fy + 1.2 * SP, 0.9)
                     pdf.line(cx, fy + 1.2 * SP, cx + 1.6 * SP, fy, 0.9)
@@ -2902,7 +2925,7 @@ def draw_stream(pdf, events, top, clef, beat_len, xat, x0, width,
             gliss_open[:] = []
             pdf.line(gx, gy, cx - 1.8 * SP, sum(ys) / len(ys), w=1.1)
         if getattr(n0, 'fermata', False):
-            fy = max(top + 0.9 * SP, max(ys) + 2.4 * SP)
+            fy = fermata_y(top, ys, cx - x0)
             if not pdf.glyph(cx - 1.2 * SP, fy, 'fermata', 4 * SP):
                 # no music font: a small arch and its dot
                 pdf.line(cx - 1.6 * SP, fy, cx, fy + 1.2 * SP, 0.9)

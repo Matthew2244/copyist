@@ -1417,6 +1417,11 @@ whether to make a lead sheet; say yes and it writes one:
   stays up whole, so the line never jumps mid-bar; say `bass as played`
   to keep your octave. A bass you're holding under right-hand chords (a
   pedal) stays the bass's.
+- **A break, then the last chord on your cue.** Write the kicks with
+  `stop` after the last one, an `nc` bar for the silence, then the
+  chord: `hits bar 6 on 1+, 2, 2+, 3 stop, hits bar 8 on 1`, with `at
+  bar 7: text "watch me"`, `at bar 7: fermata` and `at bar 8: fermata`.
+  Every part rests through the break and holds the last chord.
 - **Unison lines reach everyone.** Where you play a line in octaves
   with nothing else sounding, the guitar's slashes give way to the line
   itself in those bars, marked "unison", and the bass's part keeps its

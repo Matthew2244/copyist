@@ -2742,9 +2742,11 @@ class Beats(list):
     anticipation held over the barline, tied into the next bar until
     that bar's first hit, the way a lead sheet writes one. `held` marks
     a bar struck nowhere that the chord rings through ('hits bar 2 on
-    held')."""
+    held'). `stop` cuts the last hit to an eighth and rests the rest of
+    the bar: a break ('hits on 1+, 2, 2+, 3 stop')."""
     push = False
     held = False
+    stop = False
 
 
 def push_ties(hmap, bar, nbars):
@@ -2868,6 +2870,27 @@ def push_plan(plans, labels):
     return out
 
 
+def in_break(sec, hmap, off):
+    """True for a bar inside a break: no hits of its own, no chord
+    (all N.C.), after a bar whose kicks end with 'stop', with only
+    such bars between. `off` counts from 0."""
+    def nc(k):
+        bars = sec.get('content') or []
+        return 0 <= k < len(bars) and bars[k] and \
+            all(c is None for _b, c in bars[k])
+    if off + 1 in hmap or not nc(off):
+        return False
+    k = off - 1
+    while k >= 0:
+        pat = hmap.get(k + 1)
+        if pat is not None:
+            return bool(getattr(pat, 'stop', False))
+        if not nc(k):
+            return False
+        k -= 1
+    return False
+
+
 def hits_bar(pattern, div, clef, staves, fifths, meter=(4, 4),
              tie_in=False, tie_out=None):
     """Rhythmic kicks: slash noteheads WITH stems at the named beats,
@@ -2898,7 +2921,11 @@ def hits_bar(pattern, div, clef, staves, fifths, meter=(4, 4),
                 out.append(ln)
     for i, pos in enumerate(positions):
         end = positions[i + 1] if i + 1 < len(positions) else pulse * num
+        if i + 1 == len(positions) and getattr(pattern, 'stop', False) \
+                and not push:
+            end = min(end, pos + div // 2)
         spans.append((pos, end, False))
+    tail = pulse * num - spans[-1][1] if spans else 0
     for si, (pos, end, held) in enumerate(spans):
         pieces = _c.decompose(end - pos, div)
         last_span = si == len(spans) - 1
@@ -2933,6 +2960,16 @@ def hits_bar(pattern, div, clef, staves, fifths, meter=(4, 4),
                            + ('<tied type="start"/>' if t_start else '')
                            + '</notations>')
             out.append('      </note>')
+    if tail > 0:
+        # after a stopped last hit: the break, written as rests, the
+        # first one to the beat so the beat shows (an eighth and a
+        # quarter, not a dotted quarter)
+        start = pulse * num - tail
+        to_beat = (-start) % pulse
+        for chunk in ([to_beat] if to_beat else []) + \
+                ([tail - to_beat] if tail - to_beat > 0 else []):
+            for ln in _c.emit_rest(chunk, div, 1, 1):
+                out.append(ln)
     if staves > 1:
         bar = pulse * num
         out += [f'      <backup><duration>{bar}</duration></backup>',
@@ -3123,8 +3160,9 @@ def spoken_shift(hdr):
 def page_offset(hdr):
     """How far the printed bar numbers sit past the chart's own count:
     0 by default; the count-in with 'numbering: demo', so a medley's
-    later song starting in the demo's bar 61 prints 61 (2026-12-02); N - 1 with 'numbering: from N'. None when the
-    header says something else."""
+    later song starting in the demo's bar 61 prints 61 (2026-12-02);
+    N - 1 with 'numbering: from N'. None when the header says something
+    else."""
     nb = ' '.join(str(hdr.get('numbering', 'page')).lower().split())
     if nb in ('page', 'from 1', ''):
         return 0
@@ -4345,7 +4383,8 @@ def build_plans(chart, band, groups, labels):
                 if (pieces_merged
                         and pieces_merged[-1].startswith('hits')
                         and re.fullmatch(r'(?:[\d.+]+|and-of-\d+)'
-                                         r'(?: push(?:ed)?)?', p)):
+                                         r'(?: push(?:ed)?| stop| break'
+                                         r'| cut)?', p)):
                     pieces_merged[-1] += ' ' + p
                 elif (pieces_merged
                         and re.match(r'(?:soli on|harmoni[sz]e) ',
@@ -4440,10 +4479,17 @@ def build_plans(chart, band, groups, labels):
                                                          'pushed')
                     if pushed:
                         toks = toks[:-1]
+                    # 'stop': the band cuts off after the last hit, a
+                    # break (2026-12-02)
+                    stopped = bool(toks) and toks[-1] in ('stop',
+                                                          'break', 'cut')
+                    if stopped:
+                        toks = toks[:-1]
                     held = toks == ['held']
                     beats = Beats(() if held else
                                   (parse_beat(t) for t in toks))
                     beats.push, beats.held = pushed, held
+                    beats.stop = stopped and not pushed
                     hits_map[int(m.group(1)) if m.group(1) else None] = \
                         beats
                     continue
@@ -5312,10 +5358,25 @@ def road_cues(plans, band, labels, findings):
 def _inject_fermata(piece):
     """A fermata on this bar's last note or rest — the phrase-end
     hold every ballad page carries (Aria of the Soul, at every
-    cadence)."""
-    i = piece.rfind('</note>')
-    if i < 0:
-        return piece
+    cadence). It hangs on the last event's head, never a chord's inner
+    note, and on a grand staff on the upper staff, where the eye reads
+    it (a piano's last chord had carried it on a left-hand inner note,
+    where it never printed, 2026-12-02)."""
+    best = None
+    for m in re.finditer(r'<note\b[^>]*>(.*?)</note>', piece, re.S):
+        body = m.group(1)
+        if '<chord/>' in body or '<grace' in body:
+            continue
+        st = re.search(r'<staff>(\d+)</staff>', body)
+        if st and st.group(1) != '1':
+            continue
+        best = m
+    if best is None:
+        i = piece.rfind('</note>')
+        if i < 0:
+            return piece
+    else:
+        i = best.end() - len('</note>')
     return piece[:i] + '<notations><fermata/></notations>' + piece[i:]
 
 
@@ -6852,6 +6913,11 @@ def _compile_rest(chart, band, groups, labels, plans, total,
                                                    clef == 'percussion'))
                     else:
                         pieces.append(rest_bar(div, staves, bmeter))
+                elif kind == 'hits' and in_break(sec, arg[0], off):
+                    # after a stopped hit the break lasts until the next
+                    # chord: no-chord bars rest, on the page and in the
+                    # listen (2026-12-02, a "watch me" ending)
+                    pieces.append(rest_bar(div, staves, bmeter))
                 elif kind == 'hits':
                     hmap, _gw = arg
                     pattern = hmap.get(off + 1, hmap.get(None))

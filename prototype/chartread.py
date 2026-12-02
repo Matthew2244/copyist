@@ -246,7 +246,7 @@ def section_heading(sec, start=None, form=False):
                 else f"at its bar {bar}")
     name = sec['name']
     h = f"Letter {name}" if len(name) == 1 and name.isupper() else \
-        f"Bar-{name}" if name.isdigit() else name.capitalize()
+        f"Bar-{name}" if name.isdigit() else name[:1].upper() + name[1:]
     bits = [h]
     if sec['label']:
         bits.append(f'"{sec["label"]}"')
@@ -293,6 +293,57 @@ def section_heading(sec, start=None, form=False):
     return ", ".join(bits) + "."
 
 
+def _kicks_said(arg, ps, sec=None):
+    """A part's kicks as one sentence, its bars the page's numbers (ps
+    is the section's first printed bar)."""
+    hmap, gw = arg
+    bits = []
+
+    def kick_words(pat):
+        if getattr(pat, 'held', False):
+            w = "nothing new, the chord held from the bar before"
+        else:
+            said = [say_beat(b) for b in pat]
+            w = "kicks on " + (", ".join(said[:-1]) + " and "
+                               + said[-1] if len(said) > 1
+                               else said[0] if said else "nothing")
+        if getattr(pat, 'stop', False):
+            w += ", the last one short, then stop"
+        if getattr(pat, 'push', False):
+            # held only where the page ties it (not round a repeat
+            # to the top, never past the chart's end)
+            w += (", the last one pushed, held into the next bar"
+                  if getattr(pat, 'holds', True)
+                  else ", the last one pushed")
+        return w
+    if None in hmap:
+        bits.append("every bar " + kick_words(hmap[None]))
+    # bars with the same kicks are said once, with their bars
+    groups = {}
+    for bar in sorted(k for k in hmap if k is not None):
+        groups.setdefault(kick_words(hmap[bar]), []).append(bar + ps - 1)
+    for words, bars_ in sorted(groups.items(), key=lambda g: g[1][0]):
+        if len(bars_) == 1:
+            who = f"bar {bars_[0]}"
+        else:
+            who = ("bars " + ", ".join(str(b) for b in bars_[:-1])
+                   + f" and {bars_[-1]}")
+        bits.append(f"{who}: {words}")
+    if sec:
+        rests = [k + ps for k in range(sec['bars'])
+                 if chartc.in_break(sec, hmap, k)]
+        if rests:
+            # said in bar order, among the kicks
+            first = [int(re.match(r'bars? (\d+)', x).group(1))
+                     if re.match(r'bars? \d+', x) else 0 for x in bits]
+            at = sum(1 for f_ in first if f_ < rests[0])
+            bits.insert(at, ("bar " if len(rests) == 1 else "bars ")
+                        + ", ".join(str(r) for r in rests)
+                        + ": rest, the break")
+    g = f' "{gw}"' if gw else ""
+    return f"Kicks{g} — {'; '.join(bits)}"
+
+
 def part_section(plan, label, chord_parts, figures=None):
     """One section of one player's part, as sentences."""
     sec = plan['sec']
@@ -304,7 +355,8 @@ def part_section(plan, label, chord_parts, figures=None):
         # spelled in the key this section is in (a later key change had
         # spelled Abmaj7 against the opening B major: G double flat)
         _PART['fifths'] = chartc.key_at(_PART['keys'], plan['start'])[0]
-    lines = [section_heading(sec, plan['start'])]
+    ps = plan['start'] + plan.get('spoken_off', 0)
+    lines = [section_heading(sec, ps)]
     cuer, role = sec.get('_cuer'), sec.get('_cue_role')
     if sec.get('open') and cuer == label:
         lines.append("It goes round till you cue the band out: on the "
@@ -400,7 +452,14 @@ def part_section(plan, label, chord_parts, figures=None):
         rest = sec['bars'] - sum(
             i['res']['n_units'] // i['res'].get('bar_ticks', chartdemo.BAR)
             for i in figures)
-        if rest > 0:
+        if rest > 0 and kind == 'hits':
+            # a lift beside kicks: the other bars are slashes and the
+            # kicks, never rest (a medley's last bars had been said as
+            # rest under printed slashes, 2026-12-02)
+            lines.append(f"The other {rest} bars: "
+                         + _kicks_said(arg, ps, sec)
+                         + "; slashes everywhere else.")
+        elif rest > 0:
             what = ("slashes with the changes" if kind == 'groove'
                     and shows_chords else
                     "slashes" if kind == 'groove' else "rest")
@@ -417,40 +476,8 @@ def part_section(plan, label, chord_parts, figures=None):
         if at - 1 + span < sec['bars']:
             lines.append(f"Bars {at + span} to {sec['bars']}: rest.")
     elif kind == 'hits':
-        hmap, gw = arg
-        bits = []
-
-        def kick_words(pat):
-            if getattr(pat, 'held', False):
-                w = "nothing new, the chord held from the bar before"
-            else:
-                said = [say_beat(b) for b in pat]
-                w = "kicks on " + (", ".join(said[:-1]) + " and "
-                                   + said[-1] if len(said) > 1
-                                   else said[0] if said else "nothing")
-            if getattr(pat, 'push', False):
-                # held only where the page ties it (not round a repeat
-                # to the top, never past the chart's end)
-                w += (", the last one pushed, held into the next bar"
-                      if getattr(pat, 'holds', True)
-                      else ", the last one pushed")
-            return w
-        if None in hmap:
-            bits.append("every bar " + kick_words(hmap[None]))
-        # bars with the same kicks are said once, with their bars
-        groups = {}
-        for bar in sorted(k for k in hmap if k is not None):
-            groups.setdefault(kick_words(hmap[bar]), []).append(bar)
-        for words, bars_ in sorted(groups.items(), key=lambda g: g[1][0]):
-            if len(bars_) == 1:
-                who = f"bar {bars_[0]}"
-            else:
-                who = ("bars " + ", ".join(str(b) for b in bars_[:-1])
-                       + f" and {bars_[-1]}")
-            bits.append(f"{who}: {words}")
-        g = f' "{gw}"' if gw else ""
-        lines.append(f"Kicks{g} — {'; '.join(bits)}; slashes everywhere "
-                     "else.")
+        lines.append(_kicks_said(arg, ps, sec)
+                     + "; slashes everywhere else.")
         enter = plan.get('enters', {}).get(label)
         if enter:
             lines.append(f"You come in at bar {enter}; rest before that.")
@@ -494,7 +521,7 @@ def part_section(plan, label, chord_parts, figures=None):
     for bar, text in texts:
         # the printed bar, the number on the page and in the notes above
         # (a sign said "at bar 1" of letter A sent the player to bar 1)
-        printed = bar + plan['start'] - 1
+        printed = bar + ps - 1
         if isinstance(text, tuple) and text[0] == 'road':
             # the road map is said before the music: "the sign" after
             # the notes it marks sends a reader back too late
@@ -519,7 +546,7 @@ def part_section(plan, label, chord_parts, figures=None):
     # hairpins: printed under the staff, said with their bars
     for wtype, wa, wb, *wbeat in plan.get('wedges', {}).get(label, ()):
         word = 'crescendo' if wtype.startswith('cresc') else 'diminuendo'
-        a_, b_ = wa + plan['start'] - 1, wb + plan['start'] - 1
+        a_, b_ = wa + ps - 1, wb + ps - 1
         if wbeat:
             def _bw(x):
                 w_, f_ = int(x), round(x - int(x), 3)
@@ -563,6 +590,10 @@ def main():
     plans, total = chartc.build_plans(chart, band, groups, labels)
     chartc.road_cues(plans, band, labels, None)   # who cues, where cuts go
     chartc.push_plan(plans, labels)     # where each push really ties
+    # marks are said in the same numbers as the notes, the page's or
+    # the DAW's: a mark had been said 60 bars early (2026-12-02)
+    for p_ in plans:
+        p_['spoken_off'] = chartc.spoken_shift(hdr)
     findings = chartdemo.Findings()
     meter = chartc.parse_meter(hdr.get('meter', '4/4'))
     resolved, horn_of, key = chartc.resolve_demo(chart, plans, band, labels,
@@ -719,9 +750,10 @@ def main():
             road = sorted({(b_, t_[1]) for lab in plan['texts']
                            for b_, t_ in plan['texts'][lab]
                            if isinstance(t_, tuple) and t_[0] == 'road'})
-            out.append(section_heading(sec, plan['start'], form=True)
+            ps = plan['start'] + plan.get('spoken_off', 0)
+            out.append(section_heading(sec, ps, form=True)
                        + " " + say_changes(sec) +
-                       "".join(f" At bar {b_ + plan['start'] - 1}: "
+                       "".join(f" At bar {b_ + ps - 1}: "
                                f"{ROAD_SPOKEN[k_][0].upper()}"
                                f"{ROAD_SPOKEN[k_][1:]}" for b_, k_ in road))
 

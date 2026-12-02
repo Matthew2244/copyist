@@ -10714,6 +10714,88 @@ def check_medley_round():
               "Arr. Pat Doe" in pg.said, pg.said)
 
 
+def check_watch_me_ending():
+    """2026-12-02, his ending: a break on beat 3, then 'watch me' for the
+    last chord. Kicks that end in 'stop' cut the last hit short and rest;
+    the no-chord bars after them rest until the next chord; the holds
+    print over the right hand; the read-aloud says every mark in the
+    same bar numbers as the notes, and a song title keeps its capitals.
+    Synthetic material only."""
+    import tempfile
+    import subprocess
+    import re as re_
+    import chartc
+    print("\n== a break, then the last chord on cue ==")
+    b = chartc.Beats([1.5, 2.0, 2.5, 3.0])
+    b.stop = True
+    x = chartc.hits_bar(b, 24, 'G', 1, 0)
+    kinds = re_.findall(r'<(rest|pitch)\b', x)
+    types = re_.findall(r'<type>(\w+)</type>', x)
+    check("a stopped kick is an eighth, then rests to the beat",
+          kinds == ['rest', 'pitch', 'pitch', 'pitch', 'pitch', 'rest',
+                    'rest']
+          and types[-3:] == ['eighth', 'eighth', 'quarter'], (kinds, types))
+    sec = {'content': [[(None, ('C', 0, ''))], [(None, None)],
+                       [(None, ('F', 0, ''))]], 'bars': 3}
+    check("the break rests until the next chord",
+          chartc.in_break(sec, {1: b}, 1)
+          and not chartc.in_break(sec, {1: b}, 2)
+          and not chartc.in_break(sec, {1: chartc.Beats([1.0])}, 1))
+    piece = ('<note><pitch><step>C</step><octave>5</octave></pitch>'
+             '<staff>1</staff></note><note><chord/><pitch><step>E'
+             '</step><octave>5</octave></pitch><staff>1</staff></note>'
+             '<backup/><note><pitch><step>C</step><octave>3</octave>'
+             '</pitch><staff>2</staff></note>')
+    f = chartc._inject_fermata(piece)
+    check("a grand staff's hold hangs on the right hand's chord",
+          f.index('<fermata/>') < f.index('<chord/>'), f)
+    chart = """title: Ending Test
+key: C
+meter: 4/4
+tempo: 90
+countin: 8
+numbering: demo
+
+band:
+  guitar
+
+section Last Song, 4 bars
+  chords: C, G7, nc, C
+  guitar: groove, hits bar 2 on 1+, 2, 2+, 3 stop, hits bar 4 on 1
+  at bar 2: text "break on 3"
+  at bar 3: text "watch me"
+  at bar 3: fermata
+  at bar 4: fermata
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        cp = os.path.join(tmp, "end.chart")
+        with open(cp, "w") as fh:
+            fh.write(chart)
+        here = os.path.dirname(os.path.abspath(__file__))
+        run = subprocess.run([sys.executable, os.path.join(here,
+                              "chart.py"), cp, "build", "--no-listen"],
+                             capture_output=True, text=True)
+        check("the ending builds", run.returncode == 0,
+              run.stdout[-400:] + run.stderr[-400:])
+        xml = said = ""
+        for root, _d, files in os.walk(tmp):
+            for fn_ in files:
+                if fn_.endswith("guitar.musicxml"):
+                    xml = open(os.path.join(root, fn_)).read()
+                if fn_.endswith("guitar part, read aloud.txt"):
+                    said = open(os.path.join(root, fn_)).read()
+        m11 = re_.search(r'<measure number="11".*?</measure>', xml, re_.S)
+        check("the break bar is a rest with the hold",
+              m11 and 'measure="yes"' in m11.group(0)
+              and 'slash' not in m11.group(0)
+              and '<fermata' in m11.group(0), m11 and m11.group(0)[:300])
+        check("the read-aloud says the marks in the page's numbers",
+              'At bar 10: "break on 3"' in said
+              and 'At bar 11: "watch me"' in said
+              and "bar 11: rest, the break" in said
+              and "Last Song" in said, said[:900])
+
+
 if __name__ == "__main__":
     print("\ninvariants")
     check_duration_algebra()
@@ -10790,6 +10872,7 @@ if __name__ == "__main__":
     check_flower_read()
     check_lead_sheet_from_markers()
     check_medley_round()
+    check_watch_me_ending()
     check_lead_sheet_ballad_voicings()
     check_lead_sheet_repeats()
     check_braille_chord_gap()
