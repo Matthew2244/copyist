@@ -710,6 +710,7 @@ CHORD_KINDS = {
     '13sus': ('dominant-13th', '13sus', [(3, 0, 'subtract')]),
     '7#9b13': ('dominant', '7#9b13', [(9, 1, 'add'), (13, -1, 'add')]),
     '69': ('major-sixth', '69', [(9, 0, 'add')]),
+    '6#11': ('major-sixth', '6#11', [(11, 1, 'add')]),
     'm69': ('minor-sixth', 'm69', [(9, 0, 'add')]),
     'alt': ('dominant', 'alt'),
     '13b9': ('dominant-13th', '13b9', [(9, -1, 'alter')]),

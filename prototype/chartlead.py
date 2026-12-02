@@ -77,6 +77,8 @@ TEMPLATES = [
     ("m7", {0, 3, 10}, {7}),
     ("mmaj7", {0, 3, 11}, {7}),
     ("69", {0, 4, 9, 2}, {7}),
+    # A C# D# F#: the lydian sixth, not D#m7b5 over A (2026-12-02)
+    ("6#11", {0, 4, 9, 6}, {7, 2}),
     ("6", {0, 4, 9}, {7}),
     ("m6", {0, 3, 9}, {7}),
     ("add9", {0, 4, 2}, {7}),
@@ -96,6 +98,9 @@ TEMPLATES = [
 NEAR = [("7b9", {0, 4, 1}, {7}), ("7#9", {0, 4, 3}, {7, 10}),
         ("9", {0, 10, 2}, {7}), ("maj9", {0, 11, 2}, {7}),
         ("maj7", {0, 11, 7}, set()), ("7", {0, 10, 7}, set()),
+        # the tritone sub's voicing with its third left out: root, b7,
+        # 9, #11, 13 is a 13#11, not a maj7#5 over the root, 2026-12-02
+        ("13#11", {0, 10, 6, 9}, {2, 7}),
         # the half-diminished ii with its third left out (E Bb D A):
         # the ii of a ii-V, not Bbmaj7#11 over E
         ("m11b5", {0, 6, 10, 5}, set())]
@@ -179,7 +184,7 @@ def name_chord(pitches, flats=True, names=None):
             # on a tie a seventh chord beats a sixth (E G A C over E is
             # Am7/E, not C6/E)
             cand = ((bass - root) % 12 in CHORD_TONE, len(req),
-                    q not in ("6", "m6", "69"), q, root)
+                    q not in ("6", "m6", "69", "6#11"), q, root)
             if best is None or cand[:3] > best[:3]:
                 best = cand
         if best:
@@ -246,6 +251,12 @@ def _fifth_of(sym):
     return {(LETTER_PC[head[0]] + acc + 7) % 12}
 
 
+def _root_of(sym):
+    """'Bb13#11/D' -> 'Bb'."""
+    m = re.match(r"[A-G][b#]?", sym or "")
+    return m.group(0) if m else None
+
+
 def chord_events(notes, division, meter, barof, first=1, last=None,
                  names=None):
     """Onset clusters on one track -> {bar: [(step, symbol, pitches,
@@ -267,20 +278,39 @@ def chord_events(notes, division, meter, barof, first=1, last=None,
             clusters.append([n.on, [n]])
     out = {}
     prev_sym, prev_pcs = None, set()
+    low = None            # the left hand's bass note: (pitch, off)
     for start, ns in clusters:
+        heard = [n.pitch for n in ns]
+        # held a good half beat on, under a cluster a fifth or more
+        # above it: a step of a fourth or less is the bass line moving
+        if low and low[1] >= start + division // 2 \
+                and min(heard) - low[0] >= 7:
+            # struck over a bass still held: named over that bass, so a
+            # thirteenth's upper voices moving over its held root stay
+            # that chord instead of becoming a slash chord, 2026-12-02
+            heard = heard + [low[0]]
+        lo_n = min(ns, key=lambda n: n.pitch)
+        if lo_n.pitch <= 55 and (low is None or lo_n.pitch <= low[0]
+                                 or low[1] <= start):
+            low = (lo_n.pitch, lo_n.off or lo_n.on)
         q = int(round(start / grid)) * grid
         b = barof(q)
         if b < first or (last is not None and b > last):
             continue
         pos = (q - (b - 1) * bar_ticks) // grid
         pos = max(0, min(pos, steps - 1))
-        pcs = {n.pitch % 12 for n in ns}
+        pcs = {p % 12 for p in heard}
         if len(pcs) <= 2 and prev_sym and pcs <= prev_pcs:
             # a hand moving inside the chord (Bb F under Bb7b9b13, or
             # a melody note in it) is the same chord, not Bb5
             sym = prev_sym
         else:
-            sym = name_chord([n.pitch for n in ns], names=names)
+            sym = name_chord(heard, names=names)
+            if (sym and prev_sym and len(heard) > len(ns)
+                    and _root_of(sym) == _root_of(prev_sym)
+                    and sym.partition("/")[2] == prev_sym.partition("/")[2]):
+                # the same root, still held: voices moving, one chord
+                sym = prev_sym
         if sym is not None and sym != prev_sym:
             prev_sym, prev_pcs = sym, pcs | _fifth_of(sym)
         elif sym is not None:

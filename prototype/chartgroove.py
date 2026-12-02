@@ -41,6 +41,7 @@ _QUAL = {
     'maj': (0, 4, 7), '6': (0, 4, 7, 9), 'maj7': (0, 4, 7, 11),
     'maj9': (0, 4, 7, 11, 14), 'add9': (0, 4, 7, 14),
     'maj7#11': (0, 4, 7, 11, 18), '69': (0, 4, 7, 9, 14),
+    '6#11': (0, 4, 7, 9, 18),
     'm': (0, 3, 7), 'm6': (0, 3, 7, 9), 'm7': (0, 3, 7, 10),
     'm9': (0, 3, 7, 10, 14), 'm11': (0, 3, 7, 10, 17),
     'madd9': (0, 3, 7, 14), 'mmaj7': (0, 3, 7, 11),
@@ -2511,7 +2512,7 @@ def _family(c):
         return 'half'
     if q.startswith('dim'):
         return 'dim'
-    if q.startswith('maj') or q in ('6', '69', '6/9', 'maj'):
+    if q.startswith('maj') or q in ('6', '69', '6/9', '6#11', 'maj'):
         return 'maj'
     if q.startswith('m'):
         return 'min'
@@ -4215,6 +4216,8 @@ def _scale(chord):
     if q == 'alt' or any(t in q for t in ('b9', '#9', 'b13', '#5')) \
             and q[0].isdigit():
         return (0, 1, 3, 4, 6, 8, 10)
+    if q == '6#11':
+        return (0, 2, 4, 6, 7, 9, 11)          # lydian: major, raised 4th
     if q in ('6', '69', '6/9'):
         return (0, 2, 4, 5, 7, 9, 11)          # a 6 chord is major
     if q[0].isdigit() and '#11' in q:
@@ -5029,7 +5032,7 @@ def cue_bar(role, div, bmeter, fifths, staves, shift, now, nxt, lo, hi,
 def _blue_ok(c):
     """Where a blue note belongs: a dominant, a minor, a plain triad."""
     q = c[2] or 'maj'
-    return not (q.startswith('maj') and q != 'maj' or q in ('6', '69'))
+    return not (q.startswith('maj') and q != 'maj' or q in ('6', '69', '6#11'))
 
 
 def _knows_the_changes(notes, chord_fn):
@@ -5868,6 +5871,8 @@ def _rootless(chord):
     if q == 'alt' or any(t in q for t in ('b9', '#9', 'b13', '#5')) \
             and q[0].isdigit():
         return (4, 8, 10, 15), (10, 13, 16, 20)
+    if q == '6#11':                        # major sixth, raised 11th, no 7th
+        return (4, 6, 9, 14), (9, 14, 16, 18)
     if q in ('6', '69', '6/9'):            # major, no 7th
         return (4, 7, 9, 14), (9, 14, 16, 19)
     if q[0].isdigit():
@@ -5959,7 +5964,7 @@ def piano_comp(bar, state, absbar, chords, next_chord, heat, sound_id,
         len({c for _b, c in chords}) == 1
     modal_ok = static and ((c0[2] or '').startswith(('m7', 'm9', 'm11'))
                            or 'sus' in (c0[2] or '')
-                           or (c0[2] or '') in ('maj7', 'maj9', '6', '69'))
+                           or (c0[2] or '') in ('maj7', 'maj9', '6', '69', '6#11'))
     # the pianist locks into a pattern and builds from it (Matthew,
     # 2026-10-01: "think of patterns ... folks lock in and start from a
     # foundation, or start with a pattern and build from there"): one

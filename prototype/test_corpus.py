@@ -10604,6 +10604,28 @@ def check_medley_round():
     import chartc
     import smf
     print("\n== medley round: a lead sheet from the middle of a demo ==")
+    nm = chartlead.name_chord
+    check("a tritone sub without its third is 13#11, a lydian sixth 6#11",
+          nm([40, 50, 62, 66, 70, 73]) == "E13#11"
+          and nm([45, 51, 54, 57, 61, 63]) == "A6#11"
+          and nm([41, 49, 55, 58]) == "Gm7b5/F",
+          (nm([40, 50, 62, 66, 70, 73]), nm([45, 51, 54, 57, 61, 63]),
+           nm([41, 49, 55, 58])))
+    from collections import namedtuple as _nt
+    NN = _nt("NN", "on off pitch vel")
+    # B13#11 struck, its B held while the right hand moves on beat 2
+    held = [NN(0, 1500, p_, 90) for p_ in (47, 51)] + \
+        [NN(0, 480, p_, 90) for p_ in (57, 61, 65, 68)] + \
+        [NN(480, 900, p_, 90) for p_ in (57, 61, 63, 66)]
+    ev = chartlead.chord_events(held, 480, (4, 4), lambda t: 1)
+    check("voices moving over a held bass are the same chord",
+          [e[1] for e in ev[1]] == ["B13#11", "B13#11"], ev)
+    # Ab over C, then the bass steps to Gb under Ab7: a real move
+    move = [NN(0, 1700, 42, 90)] + \
+        [NN(960, 1400, p_, 90) for p_ in (54, 60, 63, 68)]
+    ev2 = chartlead.chord_events(move, 480, (4, 4), lambda t: 1)
+    check("a chord over a new bass note keeps its own slash",
+          ev2[1][-1][1] == "Ab7/Gb", ev2)
     tl = chartlead._title_like
     check("a capitalized marker of plain words is a title",
           tl("Even Song") and tl("Great Big Thing") and tl("Outro")
@@ -10715,8 +10737,8 @@ def check_medley_round():
 
 
 def check_watch_me_ending():
-    """2026-12-02, his ending: a break on beat 3, then 'watch me' for the
-    last chord. Kicks that end in 'stop' cut the last hit short and rest;
+    """2026-12-02, a band ending: a break on beat 3, then 'watch me' for
+    the last chord. Kicks that end in 'stop' cut the last hit short and rest;
     the no-chord bars after them rest until the next chord; the holds
     print over the right hand; the read-aloud says every mark in the
     same bar numbers as the notes, and a song title keeps its capitals.
@@ -10760,7 +10782,7 @@ band:
   guitar
 
 section Last Song, 4 bars
-  chords: C, G7, nc, C
+  chords: C, G7, nc, C6#11
   guitar: groove, hits bar 2 on 1+, 2, 2+, 3 stop, hits bar 4 on 1
   at bar 2: text "break on 3"
   at bar 3: text "watch me"
@@ -10794,6 +10816,10 @@ section Last Song, 4 bars
               and 'At bar 11: "watch me"' in said
               and "bar 11: rest, the break" in said
               and "Last Song" in said, said[:900])
+        check("a lydian sixth goes all the way through: page and speech",
+              "<kind text=\"6#11\">major-sixth</kind>" in xml
+              and "C six sharp eleven" in said,
+              re_.findall(r'<kind[^>]*>[^<]*</kind>', xml))
 
 
 if __name__ == "__main__":
