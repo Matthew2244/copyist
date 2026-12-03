@@ -1141,7 +1141,8 @@ def resolve_range(demo, track_name, bar_lo, bar_hi, at_bar, *,
                   octave_shift=0, sounding_range=None, quant=None,
                   derive_dyns=True, short=False, spoken_shift=0,
                   poly=False, grand=False, reach=17, comfortable=14,
-                  legato=False, ghost=False, detail=None, meter=(4, 4),
+                  legato=False, held=False, ghost=False, detail=None,
+                  meter=(4, 4),
                   accents=False,
                   window=None, part_label="", findings=None, drums=False,
                   trills=True, ks_map=None, drum_map=None):
@@ -1507,6 +1508,32 @@ def resolve_range(demo, track_name, bar_lo, bar_hi, at_bar, *,
                  f"{bar_lo}-{bar_hi} is played a hair ahead of bar "
                  f"{bar_hi + 1}'s downbeat, so it is that bar's note, not "
                  f"this lift's — lift bar {bar_hi + 1} to keep it")
+
+    if held and not drums:
+        # every note holds to the next onset (or the lift's end): the
+        # part reads the harmony's rhythm, never his key-up timing.
+        # 2026-12-02: the worship medley's MusicXML had to be lengthened
+        # by hand note by note — lengths are the writer's call, not the
+        # demo's. The played gates stay in raw for slurs and ghosts.
+        ons = sorted(events)
+        # on a keyboard each hand rings to its own next note: the left
+        # hand's figure under a held right-hand chord must not cut the
+        # chord (split at E3, the line between his bass notes and his
+        # voicings); a single line rings to its next note
+        SPLIT = 52
+
+        def side(p):
+            return 1 if (poly and p >= SPLIT) else 0
+        for i, q_on in enumerate(ons):
+            new = []
+            for t in events[q_on]:
+                nxt = next((q for q in ons[i + 1:]
+                            if any(side(u[0]) == side(t[0])
+                                   for u in events[q])), n_units)
+                new.append((t[0], max(t[1], nxt)) + tuple(t[2:]))
+            events[q_on] = new
+        find.add(f"{part_label}: {lift} held — every note rings to the "
+                 "next")
 
     # what the fingers actually did, keyed by quantized onset — the slur
     # and ghost passes read this after the page's rhythm is settled

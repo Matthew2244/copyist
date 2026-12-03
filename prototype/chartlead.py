@@ -341,6 +341,14 @@ def chord_bars(events, first, last, meter, bar_ticks, grid, song_last=None):
     if before:
         last_b = max(bb for bb in events if bb < first)
         ring_end = max(events[last_b], key=lambda e: e[0])[3]
+        # and its name: a chord pushed on the and of four is the next
+        # section's first chord, never a no-chord bar (2026-12-02: every
+        # section after a push had opened on 'nc')
+        named = [e for bb in sorted(events) if bb < first
+                 for e in sorted(events[bb], key=lambda e: e[0])
+                 if e[1] is not None]
+        if named:
+            held = named[-1][1]
     for b in range(first, last + 1):
         evs = sorted(events.get(b, []), key=lambda e: e[0])
         carried = held
@@ -520,6 +528,15 @@ def _clean(text):
         .replace("”", "'").strip()
 
 
+TOP_RX = re.compile(r"^(?:and\s+)?(?:back\s+to|from|take\s+it\s+from|"
+                    r"go\s+to)\s+the\s+top\b[\s,.:;-]*", re.I)
+# "first solo", "organ solo", "2nd solos": a solo section; its words are
+# its label (2026-12-02: "a, organ solo" and "back to the top, first
+# solo" printed as loose words)
+SOLO_RX = re.compile(r"^(?:(?:the\s+)?(?:\w+|\d+(?:st|nd|rd|th))\s+)?"
+                     r"solos?(?:\s+(?:section|chorus|choruses))?$")
+
+
 def parse_marker(text):
     """One marker's words -> dict(name, label, header, feel, mode,
     events, unknown, chords).  `header` are section-header options,
@@ -527,7 +544,25 @@ def parse_marker(text):
     reported.  Matching reads the lowercase words; what prints keeps
     the writer's own capitals."""
     raw = re.sub(r"\s+", " ", text.strip())
+    m_top = TOP_RX.match(raw)
+    if m_top:
+        # "back to the top": the form starts again, written out (a read-
+        # down chart), named after the tune's first section by
+        # form_from_markers
+        res = parse_marker(raw[m_top.end():]) if raw[m_top.end():] \
+            else _blank()
+        if res["name"] is None or res.get("solo_name"):
+            res["name"] = "__TOP__"
+        res["top"] = True
+        return res
     low = raw.lower()
+    if SOLO_RX.match(low) and not re.fullmatch(_NAME_RX, low):
+        res = _blank()
+        res["name"] = "Solo"
+        res["solo_name"] = True
+        res["label"] = raw[:1].upper() + raw[1:]
+        res["mode"] = "solo"
+        return res
     res = _blank()
     first_word = low.split(" ", 1)[0].strip(":,.-")
     labelish = re.match(r"(?:" + _LABEL_RX + r")\b", low)
@@ -662,8 +697,17 @@ def _apply(p, praw, res):
         return
     if re.fullmatch(r"(?:" + _LABEL_RX + r")(?: \d+)?", bare):
         res["label"] = praw.rstrip(".")
-        if bare.startswith("solo"):
+        if bare.startswith("solo") or re.search(r"\bsolos?$", bare):
             res["mode"] = res["mode"] or "solo"
+        return
+    if SOLO_RX.match(bare):
+        res["label"] = praw[:1].upper() + praw[1:].rstrip(".")
+        res["mode"] = res["mode"] or "solo"
+        return
+    if bare in ("going out", "head out", "last time", "take it out",
+                "out chorus", "last time through"):
+        # the band's word for the way home: printed, as said
+        res["events"].append(f'text "{_clean(praw[:1].upper() + praw[1:])}"')
         return
     if re.fullmatch(r'"[^"]+"', p):
         # quoted words are words to print, as they are
@@ -842,6 +886,22 @@ def form_from_markers(demo_path, div, barof, first, last):
         if marks:
             find.append("the first marker is after the first bar; the "
                         "bars before it are their own section")
+    # "back to the top" starts the tune's first section again: the
+    # first one named by a letter or number, else the first after an
+    # intro
+    tops = [s for s in secs if s["pm"]["name"] == "__TOP__"]
+    if tops:
+        named = [s["pm"]["name"] for s in secs
+                 if s["pm"]["name"] != "__TOP__"]
+        first_name = next((n for n in named
+                           if re.fullmatch(r"[A-Z]\d{0,2}|\d{1,3}", n)),
+                          None) or next((n for n in named
+                                         if n.lower() not in
+                                         ("intro", "introduction")), "A")
+        for s in tops:
+            s["pm"]["name"] = first_name
+            if not s["pm"]["label"]:
+                s["pm"]["label"] = "Top"
     # names must be unique: a second 'A' is A2, the way a book writes it
     used = set()
     for s in secs:
@@ -1431,6 +1491,16 @@ def lead_sheet(demo_path, out_path, title=None, composer="", key=None,
         else:
             lines.append("  chords: " + compress(bars))
         mode = pm["mode"] or "slashes"
+        if mode == "solo" and pm["label"]:
+            # "organ solo" over a piano lead sheet: someone else's solo,
+            # so this part comps; its own name, or no name, is its solo
+            import chartc
+            said = re.sub(r"\bsolos?\b.*", "", pm["label"].lower()).strip()
+            who = chartc.canonical_instrument(said) if said and not \
+                re.fullmatch(r"(?:the\s+)?(?:first|second|third|last|"
+                             r"next|\d+(?:st|nd|rd|th))", said) else None
+            if who and who != chartc.canonical_instrument(part):
+                mode = "slashes"
         # the listen plays his own take under the page's slashes, unless
         # the marker hands it to the band ("comp"); a repeat names the
         # bars it plays, since its second ending comes later in the demo
@@ -1470,7 +1540,7 @@ def lead_sheet(demo_path, out_path, title=None, composer="", key=None,
             pass
         elif reads:
             # he reads his own voicings; the band hears them as played
-            lines.append(f"  {part}: " + ", ".join(runs))
+            lines.append(f"  {part}: " + ", ".join(runs) + ", held")
         else:
             lines.append(f"  {part}: groove" + take)
         if mode != "tacet" and split:
@@ -1496,11 +1566,12 @@ def lead_sheet(demo_path, out_path, title=None, composer="", key=None,
                     # lengths smoothed; runs stay as played (chartdemo
                     # _simplify)
                     lines.append(f"  {roles[role][0]}: " + ", ".join(runs)
-                                 + ", simplified")
+                                 + ", simplified, held")
                     continue
                 lines.append(f"  {roles[role][0]}: groove" + "".join(
                     f", from demo bars {a}" + (f"-{b}" if b > a else "")
-                    + f" at bar {k}" for a, b, k in spans_))
+                    + f" at bar {k}" for a, b, k in spans_)
+                    + (", held" if spans_ else ""))
             for _a, _b, k in spans_:
                 lines.append(f'  at bar {k}: text "unison"')
         if not s.get("split"):
@@ -1655,6 +1726,13 @@ def main(argv=None):
     ap.add_argument("--print", action="store_true",
                     help="print the chart instead of writing it")
     a = ap.parse_args(argv)
+    if a.print:
+        # a look, not a write: the split players' files go to a scratch
+        # folder, never beside the path given (2026-12-02: --print with
+        # /dev/null tried to write into /dev)
+        import tempfile
+        a.chart = os.path.join(tempfile.mkdtemp(prefix="chartlead-"),
+                               os.path.basename(a.chart) or "chart.chart")
     text, find = lead_sheet(a.demo, a.chart, title=a.title,
                             composer=a.composer, key=a.key,
                             chord_track=a.track, part=a.part,

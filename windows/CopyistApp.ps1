@@ -22,6 +22,29 @@ Add-Type -AssemblyName Microsoft.VisualBasic
 $root = Split-Path -Parent $PSScriptRoot
 $chartPy = Join-Path $root 'prototype\chart.py'
 $lastFile = Join-Path $env:APPDATA 'copyist-last-chart.txt'
+# 'yes' reopens the last chart at launch; anything else (the default)
+# opens on Home with no chart, the last one a single press away.
+# 2026-12-02, his ask: "I don't want that every time"
+$reopenFile = Join-Path $env:APPDATA 'copyist-reopen-last.txt'
+# the chart this window is working on; empty until one is chosen
+$script:current = ''
+
+function Last-Chart {
+    if (Test-Path $lastFile) {
+        $l = (Get-Content $lastFile -Raw).Trim()
+        if ($l -and (Test-Path $l)) { return $l }
+    }
+    return $null
+}
+
+function Reopen-On {
+    (Test-Path $reopenFile) -and ((Get-Content $reopenFile -Raw).Trim() -eq 'yes')
+}
+
+function Set-Current([string]$p) {
+    $script:current = $p
+    Set-Content -Path $lastFile -Value $p
+}
 
 function Show-Info([string]$msg) {
     [System.Windows.Forms.MessageBox]::Show($msg, 'Copyist') | Out-Null
@@ -219,13 +242,23 @@ function Choose-FromList([string]$prompt, [string[]]$items) {
 }
 
 function Pick-Chart {
-    # the chart the window says it is working on; the file dialog only
-    # when there is none yet. "Open a chart" (Ctrl+O) changes it.
-    if (Test-Path $lastFile) {
-        $last = (Get-Content $lastFile -Raw).Trim()
-        if ($last -and (Test-Path $last)) { return $last }
+    # the chart the window says it is working on. With none open, the
+    # last one is offered first, then the file dialog; nothing is
+    # opened behind the writer's back. "Open a chart" (Ctrl+O) changes it.
+    if ($script:current -and (Test-Path $script:current)) {
+        return $script:current
     }
-    return (Open-Chart)
+    $last = Last-Chart
+    if ($last) {
+        $n = [System.IO.Path]::GetFileNameWithoutExtension($last)
+        $c = Choose-FromList 'No chart is open. Which one?' @(
+            "$n - the last one you worked on", 'Another chart...', 'Back')
+        if (-not $c -or $c -eq 'Back') { return $null }
+        if ($c -like "$n - *") { Set-Current $last; Update-Working; return $last }
+    }
+    $p = Open-Chart
+    if ($p) { Update-Working }
+    return $p
 }
 
 function Open-Chart {
@@ -233,7 +266,7 @@ function Open-Chart {
     $dlg.Title = 'Pick a .chart file'
     $dlg.Filter = 'Chart files (*.chart)|*.chart|All files (*.*)|*.*'
     if ($dlg.ShowDialog() -ne 'OK') { return $null }
-    Set-Content -Path $lastFile -Value $dlg.FileName
+    Set-Current $dlg.FileName
     return $dlg.FileName
 }
 
@@ -242,7 +275,7 @@ function Open-Talk([string]$p, [string]$cmd) {
     # read natively. It waits for a key at the end, so the last thing
     # said ("Saved 4 notes...") is still there to be read - a window
     # that closes on its own takes the answer with it.
-    Set-Content -Path $lastFile -Value $p
+    Set-Current $p
     $line = '/c "' + $py + ' "' + $chartPy + '" "' + $p + '" ' + $cmd +
         ' & echo. & echo Done. Press any key to close this window. & pause >nul"'
     Start-Process -FilePath 'cmd.exe' -ArgumentList $line
@@ -335,7 +368,7 @@ function Do-Listen {
     $mode = 'l'
     if ($bar -match '^\d+$') { $mode += ' --from-bar ' + $bar }
     if ($solo.Trim()) { $mode += ' --solo "' + $solo.Trim() + '"' }
-    Set-Content -Path $lastFile -Value $p
+    Set-Current $p
     Do-BuildKnown $p $mode ('Bouncing the listen. The band warms up.')
 }
 
@@ -546,9 +579,9 @@ function Do-BringIn {
     $into = ''
     $words = @('.txt', '.md', '.rtf', '.doc', '.docx', '.odt', '.html',
         '.htm', '.pdf')
-    if (($words -contains $ext) -and (Test-Path $lastFile)) {
-        $last = (Get-Content $lastFile -Raw).Trim()
-        if ($last -and (Test-Path $last)) {
+    if (($words -contains $ext) -and $script:current) {
+        $last = $script:current
+        if (Test-Path $last) {
             $name = Split-Path -Leaf $last
             $c = Choose-FromList 'Where do these words go?' @(
                 "Add them to $name", 'Start a new tune from this file',
@@ -582,7 +615,7 @@ function Do-BringIn {
     $shown = ($out -split "`n" | Where-Object { $_ -ne $made }) -join "`n"
     if ($made) {
         $path = $made.Substring(7).Trim()
-        Set-Content -Path $lastFile -Value $path
+        Set-Current $path
         $shown += "`n`nThis is now the chart you are working on: " +
             (Split-Path -Leaf $path) + '.'
     }
@@ -627,14 +660,26 @@ $working.Padding = New-Object System.Windows.Forms.Padding(12, 10, 12, 0)
 $working.AccessibleName = 'Working on'
 
 function Update-Working {
-    $n = 'no chart yet - Ctrl+O opens one'
-    if (Test-Path $lastFile) {
-        $last = (Get-Content $lastFile -Raw).Trim()
-        if ($last -and (Test-Path $last)) {
-            $n = [System.IO.Path]::GetFileNameWithoutExtension($last)
-        }
+    if ($script:current -and (Test-Path $script:current)) {
+        $n = [System.IO.Path]::GetFileNameWithoutExtension($script:current)
+        $t = "Working on: $n"
+        $form.Text = "Copyist - $n"
+    } else {
+        $t = 'No chart open'
+        $form.Text = 'Copyist'
     }
-    $t = "Working on: $n"
+    # Home's own buttons follow: pick up the last chart, or close this one
+    if ($script:pickUp) {
+        $last = Last-Chart
+        $show = $last -and ($last -ne $script:current) -and -not $script:current
+        $script:pickUp.Visible = [bool]$show
+        if ($show) {
+            $ln = [System.IO.Path]::GetFileNameWithoutExtension($last)
+            $script:pickUp.Text = "Open $ln`nThe last chart you worked on."
+            $script:pickUp.AccessibleName = "Open $ln"
+        }
+        $script:closeBtn.Visible = [bool]$script:current
+    }
     if ($script:newer) { $t += "   (Copyist $($script:newer) is out: Settings, Check for updates)" }
     $working.Text = $t
     $working.AccessibleName = $t
@@ -645,10 +690,10 @@ $tabs.Dock = 'Fill'
 $tabs.Padding = New-Object System.Drawing.Point(14, 6)
 $tabs.AccessibleName = 'Copyist tabs'
 
-$tabNames = @('Chart', 'Build', 'Listen and read', 'Conversation',
+$tabNames = @('Home', 'Build', 'Listen and read', 'Conversation',
     'Settings')
 $tabBlurbs = @(
-    'Choose, start or bring in a chart.',
+    'Pick up a chart, start one, or bring one in.',
     'Build, check, and what changed. Builds run in the background.',
     'Hear the band from any bar, or open a part read aloud.',
     'Tell Copyist the tune, or teach it your keyswitches and drums.',
@@ -691,7 +736,14 @@ function Add-Action($flow, [string]$title, [string]$line, [string]$key,
 }
 
 $chartFlow = New-Page 0
-Add-Action $chartFlow 'Open a chart' 'From your charts folder.' 'Ctrl+O' {
+Add-Action $chartFlow 'Open the last chart' 'The last chart you worked on.' '' {
+    $l = Last-Chart; if ($l) { Set-Current $l; Update-Working
+        Say ('Now working on ' + [System.IO.Path]::GetFileNameWithoutExtension($l) + '.') } }
+$script:pickUp = $chartFlow.Controls[$chartFlow.Controls.Count - 1]
+Add-Action $chartFlow 'Close this chart' 'Back to Home with no chart open. The file stays where it is.' '' {
+    $script:current = ''; Update-Working; Say 'No chart open.' }
+$script:closeBtn = $chartFlow.Controls[$chartFlow.Controls.Count - 1]
+Add-Action $chartFlow 'Open a chart' 'From your charts folder, or anywhere.' 'Ctrl+O' {
     if (Open-Chart) { Update-Working } }
 Add-Action $chartFlow 'Bring in a file' 'A score, a MIDI demo, or words and chords in almost any format.' 'Ctrl+Shift+I' {
     Do-BringIn; Update-Working }
@@ -735,6 +787,11 @@ Add-Action $setFlow 'The settings desk' 'Your name, the look, where files go, ho
     Do-Settings }
 Add-Action $setFlow 'The sound shelf' 'Install the band''s recorded instruments; where they go is in the settings desk.' '' {
     Do-Sounds }
+Add-Action $setFlow 'Reopen my last chart when Copyist opens' 'Says whether it is on, and turns it the other way. Off, Copyist opens on Home.' '' {
+    if (Reopen-On) { Set-Content $reopenFile 'no'
+        Show-Info 'Off. Copyist opens on Home, and your last chart is one press away.' }
+    else { Set-Content $reopenFile 'yes'
+        Show-Info 'On. Copyist opens straight into the last chart you worked on.' } }
 Add-Action $setFlow 'Check for updates' "This is Copyist $version. Shows what's new and installs it." '' {
     Check-Updates }
 Add-Action $setFlow 'Help - what this is' 'Copyist in a paragraph.' 'F1' {
@@ -784,7 +841,7 @@ $form.Add_KeyDown({
     if ($k -eq 'F5') { Do-HowGoes; $e.Handled = $true }
     if ($k -eq 'F1') {
         Go-Tab 4
-        Show-Info 'Ctrl+1 to Ctrl+5 move between the tabs: Chart, Build, Listen and read, Conversation, Settings. Ctrl+B builds, Ctrl+Shift+B makes just the braille, Ctrl+E exports a choice of bars and parts, Ctrl+K checks, Ctrl+L listens, Ctrl+O opens a chart, F5 asks how a build is going.'
+        Show-Info 'Ctrl+1 to Ctrl+5 move between the tabs: Home, Build, Listen and read, Conversation, Settings. Ctrl+B builds, Ctrl+Shift+B makes just the braille, Ctrl+E exports a choice of bars and parts, Ctrl+K checks, Ctrl+L listens, Ctrl+O opens a chart, F5 asks how a build is going.'
         $e.Handled = $true
     }
 })
@@ -847,6 +904,7 @@ function Look-ForUpdate {
 
 $form.Controls.Add($tabs)
 $form.Controls.Add($working)
+if (Reopen-On) { $l = Last-Chart; if ($l) { $script:current = $l } }
 Update-Working
 $form.Add_Shown({ [void]$tabs.Focus() })
 if ($installed) {

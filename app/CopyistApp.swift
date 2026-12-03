@@ -313,7 +313,7 @@ enum Tab: Int, CaseIterable, Identifiable {
     var id: Int { rawValue }
     var title: String {
         switch self {
-        case .chart: return "Chart"
+        case .chart: return "Home"
         case .build: return "Build"
         case .listen: return "Listen and read"
         case .talk: return "Conversation"
@@ -322,7 +322,7 @@ enum Tab: Int, CaseIterable, Identifiable {
     }
     var icon: String {
         switch self {
-        case .chart: return "doc.text"
+        case .chart: return "house"
         case .build: return "hammer"
         case .listen: return "headphones"
         case .talk: return "bubble.left.and.bubble.right"
@@ -332,7 +332,7 @@ enum Tab: Int, CaseIterable, Identifiable {
     /// what the tab holds, said once on arrival
     var blurb: String {
         switch self {
-        case .chart: return "Choose, start or bring in a chart."
+        case .chart: return "Pick up a chart, start one, or bring one in."
         case .build: return "Build, check, and what changed."
         case .listen: return "Hear the band from any bar, or have a part read aloud."
         case .talk: return "Tell Copyist the tune, or teach it your keyswitches and drums."
@@ -465,8 +465,24 @@ final class AppModel: ObservableObject {
     private var lastSpokenPct = 0.0
     private var lastSpokenAt = Date.distantPast
     @AppStorage("vibe") var vibeRaw: String = Vibe.system.rawValue
+    /// the chart last opened in any window, remembered between launches
     @AppStorage("lastChart") var lastChart: String = ""
     @AppStorage("recentCharts") var recentRaw: String = "[]"
+    /// off (the default): Copyist opens on Home with no chart, the last
+    /// one a single press away. On: it opens straight into the last one.
+    /// 2026-12-02, his ask: "I don't want that every time"
+    @AppStorage("reopenLastChart") var reopenLast: Bool = false
+    /// the chart this window is working on; empty until one is chosen
+    @Published var current: String = ""
+
+    init() {
+        let d = UserDefaults.standard
+        if d.bool(forKey: "reopenLastChart"),
+           let last = d.string(forKey: "lastChart"), !last.isEmpty,
+           FileManager.default.fileExists(atPath: last) {
+            current = last
+        }
+    }
 
     // the runner (build / check / listen / read ...)
     @Published var runTitle = ""
@@ -530,7 +546,24 @@ final class AppModel: ObservableObject {
     }
 
     var chart: String? {
-        lastChart.isEmpty ? nil : lastChart
+        current.isEmpty ? nil : current
+    }
+
+    /// the last chart, when it still exists and is not the one open
+    var lastToPickUp: String? {
+        guard !lastChart.isEmpty, lastChart != current,
+              FileManager.default.fileExists(atPath: lastChart)
+        else { return nil }
+        return lastChart
+    }
+
+    /// Back to a clean desk: no chart in this window. The file and the
+    /// recent list are untouched.
+    func closeChart() {
+        guard let name = chart.map({ _ in chartName }) else { return }
+        current = ""
+        parts = []
+        announce("Closed \(name). No chart open.")
     }
 
     var chartName: String {
@@ -551,6 +584,7 @@ final class AppModel: ObservableObject {
     }
 
     func choose(_ path: String) {
+        current = path
         lastChart = path
         var r = recents.filter { $0 != path }
         r.insert(path, at: 0)
@@ -1394,6 +1428,9 @@ struct DeskCommands: Commands {
             Divider()
         }
         CommandMenu("Chart") {
+            Button("Close This Chart") { model?.closeChart() }
+                .disabled(model?.chart == nil || model?.running == true)
+            Divider()
             Button("Build") { model?.run("Build", args: ["build"]) }
                 .keyboardShortcut("b", modifiers: .command)
                 .disabled(model?.chart == nil)
@@ -1841,91 +1878,219 @@ func spokenKeys(_ k: String) -> String {
 struct ChartTab: View {
     @EnvironmentObject var model: AppModel
     let pal: Palette
+    @Environment(\.horizontalSizeClass) private var hsc
+
+    /// a hello for the time of day: said with the heading's tab, never
+    /// on its own (the launch stays quiet)
+    var greeting: String {
+        let h = Calendar.current.component(.hour, from: Date())
+        switch h {
+        case 5..<12: return "Good morning."
+        case 12..<17: return "Good afternoon."
+        case 17..<22: return "Good evening."
+        default: return "Late session."
+        }
+    }
+
+    func folder(_ p: String) -> String {
+        URL(fileURLWithPath: p).deletingLastPathComponent().lastPathComponent
+    }
+
+    func name(_ p: String) -> String {
+        URL(fileURLWithPath: p).deletingPathExtension().lastPathComponent
+    }
+
+    /// "in Charts", or nothing when the folder is named for the chart:
+    /// "Autumn Leaves, in Autumn Leaves" said nothing twice
+    func whereIs(_ p: String) -> String? {
+        let f = folder(p)
+        return f.caseInsensitiveCompare(name(p)) == .orderedSame ? nil : f
+    }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 18) {
                 TabHeading(tab: .chart, pal: pal)
-                Card(title: model.chart == nil ? "No chart open yet"
-                     : "Open now: \(model.chartName)", pal: pal) {
-                    if let c = model.chart {
-                        Text(URL(fileURLWithPath: c)
-                                .deletingLastPathComponent().path)
-                            .font(.system(size: ts(11)))
-                            .foregroundStyle(pal.sub)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .accessibilityLabel("In the folder "
-                                + URL(fileURLWithPath: c)
-                                    .deletingLastPathComponent()
-                                    .lastPathComponent)
-                        if !model.parts.isEmpty {
-                            Text("The band, \(model.parts.count) "
-                                 + (model.parts.count == 1 ? "chair: "
-                                    : "chairs: ")
-                                 + model.parts.joined(separator: ", "))
-                                .font(.system(size: ts(13)))
+                hero
+                if let c = model.chart {
+                    openNow(c)
+                } else if let last = model.lastToPickUp {
+                    pickUp(last)
+                }
+                Card(title: "Start something", pal: pal) {
+                    LazyVGrid(columns: [GridItem(.adaptive(
+                        minimum: ts(280)), spacing: 10)],
+                              alignment: .leading, spacing: 10) {
+                        ActionButton(icon: "plus.square", title: "New chart",
+                                     line: "Name it, then describe the "
+                                         + "tune. A demo is welcome, not "
+                                         + "needed.",
+                                     keys: "⇧⌘N", pal: pal) {
+                            startNewChart(model)
+                        }
+                        ActionButton(icon: "tray.and.arrow.down",
+                                     title: "Bring in a file",
+                                     line: "A score, a MIDI demo, or words "
+                                         + "and chords in any format. Or "
+                                         + "drop it on the window.",
+                                     keys: "⇧⌘I", pal: pal) {
+                            pickAnything(model)
+                        }
+                        ActionButton(icon: "folder", title: "Open a chart",
+                                     line: "From your Copyist Charts "
+                                         + "folder, or anywhere.",
+                                     keys: "⌘O", pal: pal) {
+                            pickChart(model)
+                        }
+                        ActionButton(icon: "bubble.left.and.bubble.right",
+                                     title: "Tell me the tune",
+                                     line: "Describe it in one breath. "
+                                         + "Copyist writes the sections.",
+                                     keys: "⇧⌘T", pal: pal) {
+                            if model.chart == nil && !newChart(model) {
+                                return
+                            }
+                            model.startTalk(["edit"])
                         }
                     }
-                    ActionButton(icon: "plus.square", title: "New chart",
-                                 line: "Name it, then describe the tune. "
-                                     + "A demo is welcome, not needed.",
-                                 keys: "⇧⌘N", pal: pal) {
-                        startNewChart(model)
-                    }
-                    ActionButton(icon: "folder", title: "Open a chart",
-                                 line: "From your Copyist Charts folder.",
-                                 keys: "⌘O", pal: pal) { pickChart(model) }
-                    ActionButton(icon: "tray.and.arrow.down",
-                                 title: "Bring in a file",
-                                 line: "A score, a MIDI demo, or words and "
-                                     + "chords in any format. Or drop it "
-                                     + "on the window.",
-                                 keys: "⇧⌘I", pal: pal) {
-                        pickAnything(model)
-                    }
-                    ActionButton(icon: "bubble.left.and.bubble.right",
-                                 title: "Tell me the tune",
-                                 line: "Describe it in one breath. Copyist "
-                                     + "writes the sections.",
-                                 keys: "⇧⌘T", pal: pal) {
-                        if model.chart == nil && !newChart(model) { return }
-                        model.startTalk(["edit"])
-                    }
                 }
-                if !model.recents.isEmpty {
+                let others = model.recents.filter {
+                    $0 != model.chart && $0 != model.lastToPickUp
+                }
+                if !others.isEmpty {
                     Card(title: "Recent charts", pal: pal) {
-                        ForEach(model.recents, id: \.self) { r in
-                            let name = URL(fileURLWithPath: r)
-                                .deletingPathExtension().lastPathComponent
-                            let on = r == model.chart
-                            Button {
-                                model.choose(r)
-                                announce("Now working on \(name).")
-                            } label: {
-                                HStack {
-                                    Image(systemName: on ? "checkmark.circle.fill"
-                                                         : "clock")
-                                        .foregroundStyle(on ? pal.accent
-                                                            : pal.sub)
-                                    Text(name)
-                                        .font(.system(size: ts(14),
-                                                      weight: on ? .semibold
-                                                                 : .regular))
-                                    Spacer()
-                                }
-                                .contentShape(Rectangle())
+                        VStack(spacing: 0) {
+                            ForEach(Array(others.enumerated()),
+                                    id: \.element) { i, r in
+                                if i > 0 { Divider().overlay(pal.edge) }
+                                recentRow(r)
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(name)
-                            .accessibilityValue(on ? "open now" : "")
                         }
                     }
                 }
             }
             .padding(.horizontal, 20)
             .padding(.bottom, 24)
+            .frame(maxWidth: ts(860), alignment: .leading)
         }
+    }
+
+    /// The welcome strip: the hour's hello and what Copyist makes, in
+    /// the accent colour so the screen has a front to it.
+    var hero: some View {
+        HStack(alignment: .center, spacing: 16) {
+            Image(systemName: "music.note.list")
+                .font(.system(size: ts(30), weight: .semibold))
+                .foregroundStyle(pal.accentText)
+                .frame(width: ts(56), height: ts(56))
+                .background(Circle().fill(pal.accent))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(greeting)
+                    .font(.system(size: ts(19), weight: .bold,
+                                  design: .serif))
+                Text("Every chart reads three ways: on the page, by ear, "
+                     + "and in braille.")
+                    .font(.system(size: ts(13)))
+                    .foregroundStyle(pal.sub)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 14)
+            .fill(pal.accent.opacity(0.10)))
+        .overlay(RoundedRectangle(cornerRadius: 14)
+            .stroke(pal.accent.opacity(0.35), lineWidth: 1))
+        .accessibilityElement(children: .combine)
+    }
+
+    /// The chart this window has open: where it lives, its band, and
+    /// the way back to a clean desk.
+    func openNow(_ c: String) -> some View {
+        Card(title: "Open now", pal: pal) {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(model.chartName)
+                        .font(.system(size: ts(20), weight: .bold,
+                                      design: .serif))
+                    if let f = whereIs(c) {
+                        Text("In the folder \(f)")
+                            .font(.system(size: ts(12)))
+                            .foregroundStyle(pal.sub)
+                    }
+                    if !model.parts.isEmpty {
+                        Text("The band, \(model.parts.count) "
+                             + (model.parts.count == 1 ? "chair: "
+                                : "chairs: ")
+                             + model.parts.joined(separator: ", "))
+                            .font(.system(size: ts(13)))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .accessibilityElement(children: .combine)
+                Spacer(minLength: 12)
+                Button {
+                    model.closeChart()
+                } label: {
+                    Label("Close chart", systemImage: "xmark.circle")
+                }
+                .deskButton()
+                .disabled(model.running)
+                .accessibilityHint(model.running
+                    ? "Waits until the run in progress finishes"
+                    : "Back to Home with no chart open. The file stays "
+                      + "where it is.")
+            }
+        }
+    }
+
+    /// Nothing open yet: the last chart, one press away, never forced.
+    func pickUp(_ last: String) -> some View {
+        Card(title: "Pick up where you left off", pal: pal) {
+            ActionButton(icon: "arrow.uturn.forward.circle",
+                         title: "Open \(name(last))",
+                         line: "The last chart you worked on"
+                             + (whereIs(last).map { ", in \($0)." }
+                                ?? "."),
+                         pal: pal) {
+                model.choose(last)
+                announce("Now working on \(name(last)).")
+            }
+        }
+    }
+
+    func recentRow(_ r: String) -> some View {
+        Button {
+            model.choose(r)
+            announce("Now working on \(name(r)).")
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "doc.text")
+                    .foregroundStyle(pal.accent)
+                    .frame(width: ts(20))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(name(r))
+                        .font(.system(size: ts(14), weight: .semibold))
+                    if let f = whereIs(r) {
+                        Text(f)
+                            .font(.system(size: ts(11)))
+                            .foregroundStyle(pal.sub)
+                    }
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.system(size: ts(11), weight: .semibold))
+                    .foregroundStyle(pal.sub)
+            }
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(name(r))
+        .accessibilityHint(whereIs(r).map { "In \($0). Opens it." }
+                           ?? "Opens it.")
     }
 }
 
@@ -2983,6 +3148,11 @@ struct SettingsView: View {
                     Toggle("Say what a tab holds when you switch to it",
                            isOn: $model.speakTabs)
                         .accessibilityHint("The tab's name is always said")
+                    Toggle("Reopen my last chart when Copyist opens",
+                           isOn: $model.reopenLast)
+                        .accessibilityHint("Off, Copyist opens on Home and "
+                                           + "your last chart is one press "
+                                           + "away")
                     HStack {
                         Text(updates.newer.map {
                             "This is Copyist \(updates.current). "

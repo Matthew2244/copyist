@@ -576,6 +576,77 @@ def check_poly_charts():
     shutil.rmtree(tmp, ignore_errors=True)
 
 
+def check_held_and_swing_lines():
+    """
+    2026-12-02, What The Elder's Said. `held` rings every lifted note to
+    the next one played (his key-up timing is never the written length),
+    and on a keyboard each hand rings to its own next note: the left
+    hand's figure must not cut the right hand's chord. In a swing
+    section a lifted line's swung eighths print as eighths, never as
+    dotted sixteenths and 32nds.
+    """
+    import chartc
+    import smf
+    from chart import verify_measures
+    tmp = tempfile.mkdtemp()
+    div = 480
+    # short stabs a half note apart
+    smf.write(os.path.join(tmp, "g.mid"),
+              [(0, 120, 60, 90), (960, 1080, 62, 90),
+               (1920, 2040, 64, 90), (2880, 3000, 65, 90)], div, 156)
+    # a right-hand chord struck once, short; a left-hand figure under it
+    smf.write(os.path.join(tmp, "p.mid"),
+              [(0, 200, 72, 80), (0, 200, 76, 80), (0, 200, 79, 80),
+               (0, 300, 41, 90), (480, 700, 45, 90), (960, 1200, 48, 90),
+               (1440, 1700, 45, 90)], div, 156)
+    # swung eighths on the triplet grid: on the beat, then two-thirds in
+    sw = []
+    for b in range(4):
+        sw += [(b * 480, b * 480 + 300, 60 + b, 90),
+               (b * 480 + 320, b * 480 + 470, 62 + b, 90)]
+    smf.write(os.path.join(tmp, "s.mid"), sw, div, 156)
+
+    def build(name, text):
+        p = os.path.join(tmp, name)
+        open(p, "w").write(text)
+        out = os.path.join(tmp, name + ".build")
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            files = chartc.compile_chart(p, out)
+        return out, buf.getvalue(), files
+
+    HEAD = ('title: H\nkey: F\nmeter: 4/4\ntempo: 156\nfeel: swing\n\n'
+            'band:\n  guitar, demo "g.mid"\n  piano, demo "p.mid"\n'
+            '  tenor = tenor sax, demo "s.mid"\n\n')
+    out, log, files = build(
+        "held.chart", HEAD + 'section A, 2 bars\n  chords: F7, Bb7\n'
+        '  guitar: from demo bars 1-2, held\n'
+        '  piano: from demo bars 1-2, held\n'
+        '  tenor: from demo bars 1-2\n')
+    check("held chart: measures sum", not verify_measures(files))
+    g = open(os.path.join(out, "H — guitar.musicxml")).read()
+    check("held rings each stab to the next: half notes, no rests",
+          g.count("<type>half</type>") == 4 and "<rest" not in
+          g.split("<measure")[1] + g.split("<measure")[2],
+          f"{g.count('<type>half</type>')} halves")
+    check("held is spoken", "held — every note rings to the next" in log)
+    pno = open(os.path.join(out, "H — piano.musicxml")).read()
+    check("the right hand's chord rings past the left hand's figure",
+          "<type>whole</type>" in pno and "<type>quarter</type>" in pno)
+    t = open(os.path.join(out, "H — tenor.musicxml")).read()
+    check("swung eighths print as eighths in a swing section",
+          "<type>eighth</type>" in t and "<type>16th</type>" not in t
+          and "<type>32nd</type>" not in t)
+
+    # without the word, the stabs keep their rests
+    out, log, files = build(
+        "plain.chart", HEAD + 'section A, 2 bars\n  chords: F7, Bb7\n'
+        '  guitar: from demo bars 1-2\n  piano: groove\n  tenor: groove\n')
+    g = open(os.path.join(out, "H — guitar.musicxml")).read()
+    check("without held the played lengths stand", "<rest" in g)
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
 def check_phrasing_charts():
     """
     Phrasing is the writer's word, never unasked: `legato` reads the
@@ -10861,6 +10932,7 @@ if __name__ == "__main__":
     check_meter_charts()
     check_poly_charts()
     check_phrasing_charts()
+    check_held_and_swing_lines()
     check_audio()
     check_voltas()
     check_figures()

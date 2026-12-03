@@ -229,6 +229,20 @@ recording convention, not a voicing.
   and `triplet( ... )` for the triplet figures. The notes must fill the
   declared bars exactly, or the build tells you both counts. Define a
   figure and never place it, and the findings will tell you.
+- **Played it short? Say `held`.** Your key-up timing is never the
+  written length unless you want it to be. `held` on a from-demo line
+  rings every note to the next one you played, so the page reads half
+  notes and whole notes instead of quarters and rests:
+
+      guitar: from demo bars 24-29, held
+
+  On a keyboard part each hand holds to its own next note, so a left-hand
+  figure never cuts the right hand's chord short. The findings name every
+  part that held.
+- **In a swing section, swung eighths print as eighths.** A `feel:` of
+  swing, swung, shuffle or jazz waltz reads a lifted line on the eighth
+  grid, the way swing is written, instead of dotted sixteenths and 32nds.
+  A grid word on the line (`sixteenths`, `triplets`) still wins.
 - **Singers get their words the same way, and you write them the way
   you'd say them.** A `lyrics:` line after a figure's source, or
   `lyrics "..."` riding a from-demo line:

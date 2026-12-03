@@ -1479,7 +1479,15 @@ def measure_width(meas):
     for i, (pos, sym) in enumerate(ch):
         nxt = ch[i + 1][0] if i + 1 < len(ch) else total
         frac = max((nxt - pos) / total, 0.125)
-        beat_room = max(beat_room, (6.2 * len(sym) + 8) / frac)
+        need = 6.2 * len(sym) + 8
+        if i + 1 == len(ch):
+            # the bar's last change may sit up to 3 spaces left of its
+            # beat (draw_measure does exactly that for a push), so it
+            # needs only the rest of its name: a push on the and of four
+            # had widened its bar to a third of the line, every bar
+            # (2026-12-02, a swing chart full of pushes ran 77 pages)
+            need = max(need - 3 * SP, 0.0)
+        beat_room = max(beat_room, need / frac)
     if len(ch) > 1:
         beat_room += 3.6 * SP
     else:
@@ -2935,7 +2943,11 @@ def draw_stream(pdf, events, top, clef, beat_len, xat, x0, width,
         # every note under an open slur raises (or lowers) what the arc
         # must clear: a higher middle note had the slur run through it
         for o in slur_open[:-1] if closing else slur_open:
-            if len(o) > 6 and o[0] is not None:
+            # slurs only: a tie's seventh slot is its heads' list, and
+            # points written there broke the system-turn drain
+            # (2026-12-02, every part of a swing chart with held notes
+            # under slurs fell back to MuseScore)
+            if len(o) > 6 and o[0] is not None and o[3] == 'slur':
                 o[6].append((cx, max(ys) + (1.6 * SP if any(
                     getattr(n, 'show_acc', None) is not None
                     for n in notes) else 0), min(ys)))

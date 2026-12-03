@@ -3584,6 +3584,19 @@ def resolve_demo(chart, plans, band, labels, chart_path, findings,
                 h = dict(h, grand=False)
             horn_of[b['label']] = h
     resolved = {l: [] for l in labels}
+
+    def swing_grid(plan, hdr):
+        """In a swing or shuffle section a lifted line's swung eighths
+        print as eighths, the way swing is written (2026-12-02: a swing
+        chart's lines came out in dotted sixteenths and 32nds). A grid
+        word on the line ('sixteenths', 'triplets') still wins."""
+        sec = plan.get('sec') or {}
+        feel_ = (sec.get('feel') or hdr.get('feel') or '').lower()
+        if re.search(r'\b(swing|swung|shuffle|jazz waltz)\b', feel_) \
+                and 'funk' not in feel_:
+            return 'grid8'
+        return None
+
     for plan in plans:
         for l in labels:
             for ref in plan['overlays'][l]:
@@ -3678,9 +3691,11 @@ def resolve_demo(chart, plans, band, labels, chart_path, findings,
                     meter=fig_meter, window=window, detail=detail,
                     grand=h.get('grand', False),
                     octave_shift=b['demo_octave'],
-                    sounding_range=rng, quant=ref.get('quant'),
+                    sounding_range=rng,
+                    quant=ref.get('quant') or swing_grid(plan, hdr),
                     poly=h['poly'],
                     legato=ref.get('legato', False),
+                    held=ref.get('held', False),
                     ghost=ref.get('ghost', False),
                     accents=ref.get('accents', False),
                     trills=not ref.get('no_trills', False),
@@ -4364,6 +4379,7 @@ def build_plans(chart, band, groups, labels):
             soli_src = None
             demo_refs, fall, quant, short = [], False, None, False
             legato, ghost, accents = False, False, False
+            ring_on = False
             no_trills = False
             fig_lifts, lyrics_text = [], None
             verses_text = {}
@@ -4556,6 +4572,13 @@ def build_plans(chart, band, groups, labels):
                     continue
                 if piece in ('legato', 'slurred'):
                     legato = True
+                    continue
+                if piece in ('held', 'hold out', 'held out',
+                             'sustained', 'ring', 'let ring'):
+                    # 2026-12-02, his ask: "don't worry about note
+                    # lengths" — every note holds to the next one; his
+                    # key-up timing never prints
+                    ring_on = True
                     continue
                 if piece in ('ghosts', 'ghost notes', 'ghosted'):
                     ghost = True
@@ -4837,7 +4860,7 @@ def build_plans(chart, band, groups, labels):
                 known = ['solo', 'solos', 'groove', 'rest', 'tacet',
                          'from demo', 'figure', 'hits', 'backgrounds',
                          'dyn', 'cue', 'double', 'soli', 'fill', 'fall',
-                         'short', 'legato', 'lyrics', 'trill', 'shout',
+                         'short', 'legato', 'held', 'lyrics', 'trill', 'shout',
                          'lay out', 'comp', 'walk', 'slashes', 'unison',
                          'play', 'tutti', 'crescendo', 'diminuendo',
                          'text', 'enters', 'cut to', 'cut back',
@@ -4925,6 +4948,7 @@ def build_plans(chart, band, groups, labels):
                                                     quant=quant,
                                                     short=short,
                                                     legato=legato,
+                                                    held=ring_on,
                                                     ghost=ghost,
                                                     accents=accents,
                                                     no_trills=no_trills,

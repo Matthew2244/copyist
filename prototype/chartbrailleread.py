@@ -228,7 +228,9 @@ def decode(brf):
             raw.append(l.rstrip())
             if re.fullmatch(r'>,.*>', t):
                 continue                          # a rehearsal letter
-            if all(re.match(r',[A-Z]', w) or w.lstrip('-') == NC
+            # N.C. may open a run of symbols with no space after it
+            # (",,N4C4,F#AC"), 2026-12-02
+            if all(re.match(r',[A-Z]', w) or w.lstrip('-').startswith(NC)
                    for w in t.split()):
                 continue                          # chord symbols (27)
             lines.append(re.sub(r'^#[A-J]+ ', '', t))

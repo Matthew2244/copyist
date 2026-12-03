@@ -38,7 +38,10 @@ final discontinue land where a player looks, and the read-aloud speaks
 "8 bars a pass, with 2 endings... First ending: ..."). Phrasing is the
 writer's word (2026-09-20): `legato` reads
 the played gates into slurs that break where the writer breathed,
-`ghosts` reads velocities into parenthesized noteheads, `straight`
+`held` (2026-12-02) rings every lifted note to the next onset, each
+keyboard hand to its own (split at E3), and a swing, swung, shuffle or
+jazz-waltz section lifts on the eighth grid unless the line names
+another; `ghosts` reads velocities into parenthesized noteheads, `straight`
 puts onsets on the eighth grid while durations stay as played (a
 shuffle notated straight — `eighths` still means a line OF eighth
 notes), and a swing or shuffle `feel:` makes the LISTENING document
