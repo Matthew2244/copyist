@@ -5467,6 +5467,10 @@ def _compile_rest(chart, band, groups, labels, plans, total,
                              "the cue on the gig; "
                              + (f"the {cuer} cues it on the last time "
                                 f"round ({how})" if cuer else
+                                "the bandleader cues it with a nod, "
+                                "no sound of its own"
+                                if (pl['sec'].get('cue_from') or '')
+                                .lower() in _LEADER else
                                 "nobody is named to cue it, so "
                                 + ("the drummer sets it up"
                                    if pl['sec'].get('_cue_role') == 'drums'
