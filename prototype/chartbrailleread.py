@@ -72,6 +72,7 @@ class Reader:
         self.held = {}             # (step, octave) -> alter tied in
         self.held_bars = {}        # (step, octave) -> barlines since tied
         self.pending = {}          # ties this event sends on
+        self.across = {}           # ties a part sends past an in-accord
         self.last_key = None
 
     def bar(self, accord=False):
@@ -81,7 +82,18 @@ class Reader:
         past that, it leaked onto a later, untied note."""
         self.carry = {}
         if accord:
+            # a tie sent from the part before the in-accord sign lands
+            # in that part's next bar, never on the other part's notes:
+            # held over the other part, it was used up by the other
+            # part's own E-flat and the tied one came back E (2026-12-02,
+            # What The Elder's Said, two voices on E-flat 3)
+            for k, alters in self.pending.items():
+                self.across.setdefault(k, []).extend(alters)
+            self.pending = {}
             return
+        for k, alters in self.across.items():
+            self.pending.setdefault(k, []).extend(alters)
+        self.across = {}
         for k in list(self.held):
             self.held_bars[k] = self.held_bars.get(k, 0) + 1
             if self.held_bars[k] >= 2:

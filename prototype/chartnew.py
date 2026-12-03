@@ -488,11 +488,24 @@ def interview(out_path, demo_path, composer='', cfg=None):
                         "the octave you played. Or none", "none")
             split = [] if split.strip().lower() in ("", "none", "no") \
                 else [w.strip() for w in split.split(",") if w.strip()]
+            # 2026-12-02, his note: a jazz chart's keys are the writer's
+            # call (sus chords and extensions fool any key-finder), so
+            # he says them, in his own words and his session's numbers
+            kw = ask("Does the key change along the way? Say where in "
+                     "your own words, with your session's bar numbers, "
+                     "like: F from the top, 56 is A flat, 64 B flat, the "
+                     "vamp is D flat. A section that comes back keeps its "
+                     "keys. Or none", "none")
+            keys = [] if kw.strip().lower() in ("", "none", "no") \
+                else chartlead.key_changes(kw)
+            if kw.strip().lower() not in ("", "none", "no") and not keys:
+                say("I didn't hear a key in that; the chart stays in "
+                    f"{key}. Keys are like F, A flat, B flat minor.")
             text, find = chartlead.lead_sheet(
                 demo_path, out_path, title=title, composer=composer,
                 key=key, tempo=tempo or None, part=part,
                 chord_track=nm0 if dm.names.get(ti0) else None,
-                countin=int(countin or 0), split=split)
+                countin=int(countin or 0), split=split, keys=keys)
             with open(out_path, 'w', encoding='utf-8') as fh:
                 fh.write(text)
             nsec = text.count("\nsection ")

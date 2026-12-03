@@ -2140,6 +2140,15 @@ def _split_music(text, first, rest):
         cut = cur.rfind(' ', 0, room)
         if cut <= 0:
             cut = room - 1
+            # never between a note and its tie, nor after a sign that
+            # belongs to the next note (an accidental, an octave mark):
+            # a tie alone at a run-over's start was read as no tie, and
+            # a tied E-flat came back E (2026-12-02, What The Elder's
+            # Said, the left hand's bar 1 ran exactly to the edge)
+            prefix = set(OCTAVE.values()) | {SHARP, FLAT, NATURAL}
+            while cut > 2 and (cur[cut:cut + 2] in (TIE, CHORD_TIE) or
+                               cur[cut - 1] in prefix):
+                cut -= 1
             out.append(cur[:cut] + HYPHEN)
             cur = cur[cut:]
         else:

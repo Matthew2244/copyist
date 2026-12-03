@@ -9959,6 +9959,117 @@ def check_lead_sheet_repeats():
               "repeat 2x" not in text3 and "ending 1" not in text3, text3)
 
 
+def check_braille_tie_across_inaccord():
+    """2026-12-02, What The Elder's Said: two voices in the left hand
+    both on E-flat 3. The first part ties its E-flat into the next bar,
+    the second part strikes its own, flat written. The tie belongs to
+    the first part's next bar; spent on the second part's note, the
+    tied E-flat read back as E and the build said so."""
+    import chartbrailleread as rd
+    r = rd.Reader(-1)
+    r.down, r.keyboard = False, True
+    rd.read_line(r, "<_&@C$@C<>VU<_F'<(@C _&@C<>_(@C")
+    check("a tie sent across an in-accord lands in its own part's bar",
+          [n for n, _v, _d in r.notes][-2:] == ["Eb3", "Gb3"], r.notes)
+
+
+def check_lead_sheet_keys_vamps_lines():
+    """2026-12-02, What The Elder's Said and his ask that the app learn
+    what he taught it on one chart: keys said in his own words, a
+    section that comes back keeping its keys, a loop he played then kept
+    time over printing once as a vamp till his cue, and his lines found
+    whether he plays them in octaves (ending on a long note) or in two
+    voices (parallel sixths coming down), while shell comping stays
+    chords."""
+    import chartlead
+    import smf
+    kc = chartlead.key_changes
+    said = ("Beginning is f major until measure 56... that's a flat "
+            "major\nMeasure 64 is b flat major\nMeasure 72 is d flat "
+            "major\nThat's the format.\nAlso that last vamp, you have "
+            "the chords repeating until the going out marker? That's on "
+            "cue from me. Vamp going out as you know is in d flat "
+            "major... and, it stays in d flat to the very end of the "
+            "song.")
+    got = kc(said)
+    check("his own words about the keys are read as he meant them",
+          got[:5] == [(None, "F"), (56, "Ab"), (64, "Bb"), (72, "Db"),
+                      ("vamp", "Db")] and (None, "Db") not in got, got)
+    check("short forms read too",
+          kc("F from the top, 56 is Ab, 64 Bb, the vamp is Db") ==
+          [(None, "F"), (56, "Ab"), (64, "Bb"), ("vamp", "Db")]
+          and kc("Ab at 56") == [(56, "Ab")],
+          kc("F from the top, 56 is Ab, 64 Bb, the vamp is Db"))
+    check("a section letter is a place, the word a is no key",
+          kc("The B section is in Eb, bar 9 goes to G minor") ==
+          [("sec:B", "Eb"), (9, "G minor")]
+          and kc("none of that, a minor issue only") == [],
+          kc("The B section is in Eb, bar 9 goes to G minor"))
+
+    class N:
+        def __init__(self, on, pitch, ln=200):
+            self.on, self.pitch, self.off = on, pitch, on + ln
+    shells = [[N(0, 53), N(0, 60)], [N(480, 53), N(480, 59)],
+              [N(960, 52), N(960, 59)], [N(1440, 52), N(1440, 59)]]
+    check("shell voicings comping the changes are no line",
+          not chartlead.harmonized_lines(shells, 480, lambda t: 1))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        div, bar = 480, 1920
+        notes = []
+
+        def hit(b, beat, ln, ps):
+            t = (b - 1) * bar + int((beat - 1) * div)
+            for p_ in ps:
+                notes.append((t, t + ln, p_, 90))
+        FM, AB = (41, 57, 60, 64, 69), (44, 60, 63, 67, 70)
+        DB, GB = (37, 53, 56, 60, 63), (42, 58, 61, 65, 68)
+        for a in (1, 9):
+            hit(a, 1, 1800, FM)
+            for k in range(3):
+                hit(a + 1, 1 + k, 300, (50,))      # D, D, D ...
+            hit(a + 1, 4, 2400, (38,))             # ... landing long
+            for k, lo_ in enumerate((51, 50, 49, 48)):
+                hit(a + 2, 1 + k, 400, (lo_, lo_ + 9))  # sixths down
+            hit(a + 3, 1, 1800, FM)
+        for b in (5, 6, 7, 8, 13, 14, 15, 16):
+            hit(b, 1, 1800, AB)
+        for b, ch in ((17, DB), (18, GB), (19, DB), (20, GB)):
+            hit(b, 1, 1800, ch)
+        hit(25, 1, 1800, (44, 54, 60, 63, 66))      # out of the vamp
+        demo = os.path.join(tmp, "elders.mid")
+        smf.write(demo, notes, div, 156, name="keys",
+                  markers=[(0, "A"), (4 * bar, "B"), (8 * bar, "A"),
+                           (12 * bar, "B"), (16 * bar, "vamp")])
+        out = os.path.join(tmp, "e.chart")
+        text, find = chartlead.lead_sheet(
+            demo, out, title="E", split=["bass", "guitar"],
+            keys=kc("F from the top, 5 is A flat"))
+        secs = text.split("\nsection ")
+        sec = {t.split(",")[0]: t for t in secs[1:]}
+        check("the top key is the chart's key", "\nkey: F\n" in text,
+              text[:300])
+        check("B turns to A flat where he said",
+              "at bar 1: key Ab" in sec.get("B", ""), sec.get("B"))
+        check("the A that comes back is back in F, the B back in A flat",
+              "at bar 1: key F" in sec.get("A2", "")
+              and "at bar 1: key Ab" in sec.get("B2", ""), text)
+        vamp = next((t for t in secs if "vamp till cue" in t), "")
+        check("the loop he kept time over prints once, till his cue",
+              vamp.split(",")[1].strip() == "2 bars"
+              and "bandleader cues" in vamp
+              and any(t.startswith("C2, 1 bar") or ", 1 bar" in
+                      t.split("\n")[0] for t in secs if t is not vamp),
+              text)
+        check("his octave line, landing on a long note, is unison",
+              'text "unison"' in sec.get("A", ""), sec.get("A"))
+        check("his sixths coming down are the guitar's and piano's",
+              'text "guitar and piano"' in sec.get("A", ""), sec.get("A"))
+        check("the keys he gave are said back",
+              any("keys as I heard them" in f and "F at bar 1, Ab at bar 5"
+                  in f for f in find), find)
+
+
 def check_lead_sheet_ballad_voicings():
     """A ballad player's voicings read as he means them (2026-11-03):
     the ninth with a raised eleventh, the half-diminished ii with its
@@ -10715,7 +10826,7 @@ def check_medley_round():
         ns += [N(1920 + k * 480, 1920 + k * 480 + 400, pc, 90),
                N(1920 + k * 480, 1920 + k * 480 + 400, pc + 12, 90)]
     ns += [N(3360, 3800, p, 90) for p in (41, 57, 60, 65)]
-    bars, uni = chartlead.unison_lines(ns, div,
+    bars, uni, _harm = chartlead.unison_lines(ns, div,
                                        lambda t: t // 1920 + 1)
     check("a line in octaves is found, and its bar named",
           bars == [2] and [p for _o, _f, p, _v in uni][:3] ==
@@ -10972,6 +11083,8 @@ if __name__ == "__main__":
     check_medley_round()
     check_watch_me_ending()
     check_lead_sheet_ballad_voicings()
+    check_lead_sheet_keys_vamps_lines()
+    check_braille_tie_across_inaccord()
     check_lead_sheet_repeats()
     check_braille_chord_gap()
     check_chord_spelling_by_beat()

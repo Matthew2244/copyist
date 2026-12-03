@@ -1406,7 +1406,7 @@ whether to make a lead sheet; say yes and it writes one:
   | `no chords`, `nc`, `break`, `stop time` | N.C. (a break stops the band) |
   | `repeat 2x`, `x2`, `twice`, `vamp till cue`, `open` | the repeat or vamp |
   | `swing`, `funk`, `half time`, `ballad`, `feel bossa` ... | the feel, the tune's from the first section and that section's after |
-  | `tempo 96`, `key Db`, `meter 3/4` | the change, at that bar |
+  | `tempo 96`, `key Db`, `key of Ab`, `meter 3/4` | the change, at that bar |
   | `fermata`, `segno`, `to coda`, `coda`, `fine`, `d.s. al coda`, `d.c. al fine` ... | the road map |
   | `rit.`, `rall.`, `a tempo`, `cresc`, `mf`, `text "anything"` | the words on the page |
   | `fill` | a drum fill into the next bar |
@@ -1439,7 +1439,29 @@ whether to make a lead sheet; say yes and it writes one:
 - **Unison lines reach everyone.** Where you play a line in octaves
   with nothing else sounding, the guitar's slashes give way to the line
   itself in those bars, marked "unison", and the bass's part keeps its
-  sixteenth runs as played even when the rest of it is simplified.
+  sixteenth runs as played even when the rest of it is simplified. The
+  line can land on a long note and still count.
+- **Lines in two or three voices go to guitar and piano.** Three or
+  more two- or three-note shapes in a row that keep their interval
+  while the bottom steps the same way (sixths coming down by half
+  steps) are a line, not chords: the guitar plays them with you,
+  marked "guitar and piano", and the bass takes the bottom. Shell
+  voicings comping the changes stay chords.
+- **Tell it where the key changes, in your own words.** The new-chart
+  questions ask once: "F from the top, 56 is A flat, 64 B flat, 72 D
+  flat, the vamp is D flat." Use your session's bar numbers, the ones
+  your markers count in, or name a section (the vamp, the bridge, the
+  B section). A section that comes back (B2, B3) takes the keys B had,
+  at the same bars, unless you say otherwise, and a section after them
+  carries the key it's in. The keys are said back to you, so a misheard
+  one is caught before anything is built. Copyist doesn't guess these:
+  sus chords and extensions fool any key-finder, and the key is the
+  writer's call.
+- **A loop you kept time over becomes a vamp.** Play a loop at least
+  twice in a section the marker calls `vamp` (four times anywhere else)
+  and keep counting, playing it or not, and the chart prints the loop
+  once, "vamp till cue (bandleader cues)", since you made the demo. The
+  first bar that leaves the loop starts the next section, the way out.
 - It prints on **one staff**, the way a lead sheet does (a band line's
   `one staff` does that for any keyboard part), and tells you which
   sections have the same changes as an earlier one, in case you want to
@@ -1447,7 +1469,8 @@ whether to make a lead sheet; say yes and it writes one:
 
 From the terminal it's the same through `chart import`, or straight:
 
-    python3 prototype/chartlead.py "lead sheet test.MID" "Lead Sheet.chart" --key Ab
+    python3 prototype/chartlead.py "lead sheet test.MID" "Lead Sheet.chart" --key Ab \
+        --keys "Ab from the top, 17 is Db, the bridge is E"
 
 Every chord and every word lands as ordinary chart text, so you can
 change any of it and build again.

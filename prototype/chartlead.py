@@ -1131,8 +1131,11 @@ def unison_lines(notes, division, barof):
     bars, run = set(), []
 
     def close():
+        # a line may end on a long note (his figure in What The Elder's
+        # Said lands on a D held a bar and more); the notes before it
+        # move
         if len(run) >= 3 and all((c[0].off or c[0].on) - c[0].on
-                                 <= 2 * division for c in run):
+                                 <= 2 * division for c in run[:-1]):
             bars.update(barof(c[0].on) for c in run)
     for c in clusters:
         if len({n.pitch % 12 for n in c}) == 1:
@@ -1141,6 +1144,8 @@ def unison_lines(notes, division, barof):
             close()
             run = []
     close()
+    harm = harmonized_lines(clusters, division, barof) - bars
+    bars |= harm
     out = []
     for c in clusters:
         if barof(c[0].on) not in bars:
@@ -1149,7 +1154,180 @@ def unison_lines(notes, division, barof):
         keep = c[-1:] if len({n.pitch % 12 for n in c}) == 1 else c[-4:]
         out += [(n.on, n.off or n.on + division, n.pitch, n.vel)
                 for n in keep]
-    return sorted(bars), out
+    return sorted(bars), out, harm
+
+
+def harmonized_lines(clusters, division, barof):
+    """Where he plays a line in two or three voices: three or more
+    two- and three-note clusters in a row whose lowest two voices keep
+    their interval (a sixth stays a sixth, give or take the key) while
+    the bottom steps the same way each time, a half or whole step.
+    Shell voicings comping the changes keep neither, so they stay
+    chords. 2026-12-02, What The Elder's Said: the sixths coming down
+    chromatically in bars 34-35 and 78-79, which guitar and piano
+    play together."""
+    bars, run = set(), []
+
+    def shape(c):
+        ps = sorted({n.pitch for n in c})
+        return ps if 2 <= len(ps) <= 3 and len({p % 12 for p in ps}) >= 2 \
+            else None
+
+    def close():
+        if len(run) >= 3:
+            bars.update(barof(c[0].on) for c in run)
+    prev = None
+    for c in clusters:
+        sh = shape(c)
+        if sh is None:
+            close()
+            run, prev = [], None
+            continue
+        if prev is not None:
+            step = sh[0] - prev[0]
+            same = abs((sh[1] - sh[0]) - (prev[1] - prev[0])) <= 1
+            near = c[0].on - run[-1][0].on <= 2 * division
+            way = run[1:] and (sh[0] - prev[0]) * \
+                (shape(run[-1])[0] - shape(run[-2])[0]) <= 0
+            if not (same and near and 1 <= abs(step) <= 2) or way:
+                close()
+                run = []
+        run.append(c)
+        prev = sh
+    close()
+    return bars
+
+
+def find_vamp(bars, struck, lo, hi, said):
+    """A loop he played and then kept time over: the shortest stretch
+    (1, 2, 4 or 8 bars) from the section's first bar that comes round
+    again as played, and keeps coming round while every bar either
+    starts on the loop's chord or has nothing struck in it. Returns
+    (loop length, first bar after the vamp) in demo bars, or None.
+    `said` is whether a marker calls it a vamp: then two times round is
+    enough; unsaid it takes four, and bars he stopped playing in.
+
+    2026-12-02, What The Elder's Said: a four-bar loop, then sixteen
+    bars he kept time without playing, then the way out on his cue. A
+    read-down prints the loop once, "vamp till cue"."""
+    chords = {b: (bars.get(b) or "").split() for b in range(lo, hi + 1)}
+    for p in (1, 2, 4, 8):
+        if lo + 2 * p - 1 > hi:
+            break
+        loop = [chords[lo + i][:1] for i in range(p)]
+        # the loop must be played its first time round, and come round
+        # again: each bar on the loop's chord or kept time over, with
+        # at least one bar played again exactly
+        second = range(lo + p, lo + 2 * p)
+        if not any(struck.get(lo + i) for i in range(p)) or \
+                not all(chords[b][:1] == loop[b - lo - p] or
+                        not struck.get(b) for b in second) or \
+                not any(struck.get(b) and chords[b] == chords[b - p]
+                        for b in second):
+            continue
+        b = lo + 2 * p
+        silent = 0
+        while b <= hi and (not struck.get(b) or
+                           chords[b][:1] == loop[(b - lo) % p]):
+            silent += not struck.get(b)
+            b += 1
+        rounds = (b - lo) / p
+        if len(set(map(tuple, loop))) == 1 and p > 1:
+            continue                 # one chord: the 1-bar loop says it
+        if said and rounds >= 2 or rounds >= 4 and silent >= p:
+            # round to whole times through: the way out starts on a
+            # loop boundary or on the bar that leaves the loop
+            return p, b
+    return None
+
+
+_KEY_RX = re.compile(
+    r"(?<![\w'])(?:(?P<pre>in|key of|key)\s+)?(?P<l>[A-Ga-g])"
+    r"(?:(?P<acc>b|#|♭|♯)|\s*-?\s*(?P<accw>flat|sharp))?"
+    r"(?:\s*(?P<q>major|minor|maj|min))?(?![\w'])")
+_REF_RX = re.compile(
+    r"\b(?:(?:bar|measure|m\.?)\s*)?(?P<n>\d{1,4})\b|"
+    r"\b(?P<w>beginning|top|start|intro|outro|vamp|going out|bridge|"
+    r"chorus|verse|tag|coda|ending|solos?)\b|"
+    r"\b(?:the\s+)?(?P<sec>[A-H])\s+(?:section|part)s?\b|"
+    r"\b(?:section|letter)\s+(?P<sec2>[A-H])\b")
+
+
+def key_changes(text):
+    """His words about the keys -> [(where, key)]: where is a bar
+    number (his session's, the way his markers count), a section word
+    ("vamp", "bridge", "going out"), or None for the top.
+
+    A key is a letter with flat, sharp, major or minor said ("a flat
+    major", "Bb", "b flat"), or a capital B to G on its own ("F from the
+    top"); "A" alone is the word a, and a capital before "section" is a
+    section. A lowercase letter with only major or minor needs "is",
+    "in" or "of" before it ("is f major"), so "a minor issue" is no key.
+    Each key belongs to the bar or the sections said nearest before it
+    since the last key; a key said again with no place ("it stays in D
+    flat to the end") changes nothing.
+
+    2026-12-02, his note: "Beginning is f major until measure 56...
+    that's a flat major. Measure 64 is b flat major. Measure 72 is d
+    flat major." and "Vamp going out ... is in d flat major"."""
+    items = []
+    for m in _REF_RX.finditer(text):
+        sec = m.group("sec") or m.group("sec2")
+        items.append((m.start(), "ref", int(m.group("n")) if m.group("n")
+                      else "sec:" + sec if sec else m.group("w").lower()))
+    for m in _KEY_RX.finditer(text):
+        l, acc = m.group("l"), m.group("acc") or m.group("accw")
+        q, pre = m.group("q"), m.group("pre")
+        before = re.findall(r"[\w']+", text[:m.start()].lower())[-1:]
+        after = text[m.end():m.end() + 12].lower().lstrip()
+        if after.startswith(("section", "part", "sections")):
+            continue
+        if acc == "b" and l.islower() and not pre and \
+                not (before and before[0] in ("is", "in", "of", "to")):
+            continue                 # "ab", "db" said lowercase: unsure
+        if not acc:
+            if q:
+                if l.islower() and not pre and not (
+                        before and before[0] in ("is", "in", "of", "to")):
+                    continue
+            elif not (l.isupper() and (pre or l != "A")):
+                continue
+        k = l.upper() + {"b": "b", "♭": "b", "flat": "b", "#": "#",
+                         "♯": "#", "sharp": "#"}.get(acc or "", "")
+        if q and q.startswith("min"):
+            k += " minor"
+        items.append((m.start(), "key", k))
+    out, refs = [], []
+    items.sort(key=lambda t: t[0])
+    i = 0
+    while i < len(items):
+        pos, kind, v = items[i]
+        i += 1
+        if kind == "ref":
+            refs.append(v)
+            continue
+        # a place said right after the key, a word or two on ("F from
+        # the top", "Ab at 56"), belongs to it when nothing came before
+        if not refs and i < len(items) and items[i][1] == "ref" and \
+                re.fullmatch(r"[\w#♭♯]*\W*(?:(?:from|at|in|on|until|till)"
+                             r"\s+)?(?:the\s+)?(?:bar\s+|measure\s+)?",
+                             text[pos:items[i][0]], re.I):
+            refs.append(items[i][2])
+            i += 1
+        nums = [r for r in refs if isinstance(r, int)]
+        words = [r for r in refs if isinstance(r, str)]
+        if nums:
+            wheres = [nums[-1]]
+        elif words:
+            wheres = [None if w in ("beginning", "top", "start") else w
+                      for w in words]
+        else:
+            wheres = [None] if not out else []
+        for w in wheres:
+            if not any(x == w for x, _ in out):
+                out.append((w, v))
+        refs = []
+    return out
 
 
 def _bar_list(bars):
@@ -1170,13 +1348,18 @@ def _bar_list(bars):
 
 def lead_sheet(demo_path, out_path, title=None, composer="", key=None,
                tempo=None, part="piano", chord_track=None, feel=None,
-               countin=0, split=()):
+               countin=0, split=(), keys=()):
     """Write a lead-sheet chart from one demo: chords from its chord
     track, form from its markers.  Returns (chart text, findings).
 
     split names players who play his own figures from the chord track
     (one bass, one chord player: "bass", "guitar"); their MIDI files
-    are written beside the chart and each section lifts its bars."""
+    are written beside the chart and each section lifts its bars.
+
+    keys are his key changes, [(where, key)] as key_changes reads them:
+    a demo bar, a section word, or None for the top. A section that
+    comes back (B, then B2, B3) takes its keys the way it had them the
+    first time, unless it was told otherwise."""
     import chartdemo
     import analyze
     dm = chartdemo.load_demo(demo_path)
@@ -1277,6 +1460,11 @@ def lead_sheet(demo_path, out_path, title=None, composer="", key=None,
         find.append(f'"{said_track}" plays more lines than chords '
                     f"({share * 100:.0f} percent of its notes are in "
                     "chords); the symbols are my best reading of it")
+    keys = list(keys or ())
+    # the key he gave for the top is the chart's own
+    top = [k for w, k in keys if w is None]
+    if top:
+        key = top[0]
     if key is None:
         key = analyze.estimate_key(notes)[0][0].replace(" major", "")
     fifths = _fifths_of(key)
@@ -1409,7 +1597,7 @@ def lead_sheet(demo_path, out_path, title=None, composer="", key=None,
         find.append(f"{bl} part: {binst} — the line needs {need}")
         line = f'  {bl} = {binst}, demo "{fname}"'
         split_lines.append(line)
-        uni_bars, uni_notes = unison_lines(notes, div, barof)
+        uni_bars, uni_notes, harm_bars = unison_lines(notes, div, barof)
         for r in compers:
             cl, ci, _cs, _co = roles[r]
             if uni_bars:
@@ -1434,7 +1622,7 @@ def lead_sheet(demo_path, out_path, title=None, composer="", key=None,
                 find.append(f"{cl} ({ci}) reads the changes and comps; "
                             f"the {part} part prints your voicings")
     else:
-        uni_bars = []
+        uni_bars, harm_bars = [], set()
         band = f"  {part}" + (f', demo "{tname}"' if tname else "") + \
             ", one staff"
         split_lines = []
@@ -1452,6 +1640,12 @@ def lead_sheet(demo_path, out_path, title=None, composer="", key=None,
         spans.append((lo, hi))
     units = _units(secs, spans, bar_prints(notes, div, meter, barof,
                                             first, last), find, page)
+    struck = {}
+    for n_ in notes:
+        struck[barof(n_.on)] = struck.get(barof(n_.on), 0) + 1
+    units = _vamps(units, events, struck, meter, bar_ticks, grid, last,
+                   find, page)
+    key_plan = _key_plan(units, keys, key, first, find, page)
     for s, lo, hi, rep in units:
         pm = s["pm"]
         # chords read over the marker's whole section, so a bar after a
@@ -1555,8 +1749,11 @@ def lead_sheet(demo_path, out_path, title=None, composer="", key=None,
             # neighbouring bars are one line: one lift, one word
             spans_ = []
             for u, k in uni_here:
+                # an octave line and a two-voice line are told apart,
+                # each with its own word
                 if spans_ and u == spans_[-1][1] + 1 and \
-                        k == spans_[-1][2] + u - spans_[-1][0]:
+                        k == spans_[-1][2] + u - spans_[-1][0] and \
+                        (u in harm_bars) == (spans_[-1][0] in harm_bars):
                     spans_[-1][1] = u
                 else:
                     spans_.append([u, u, k])
@@ -1572,8 +1769,12 @@ def lead_sheet(demo_path, out_path, title=None, composer="", key=None,
                     f", from demo bars {a}" + (f"-{b}" if b > a else "")
                     + f" at bar {k}" for a, b, k in spans_)
                     + (", held" if spans_ else ""))
-            for _a, _b, k in spans_:
-                lines.append(f'  at bar {k}: text "unison"')
+            for a_, _b, k in spans_:
+                word = (f"{roles[compers[0]][0]} and {part}"
+                        if compers and a_ in harm_bars else "unison")
+                lines.append(f'  at bar {k}: text "{word}"')
+        for rel, k_ in key_plan.get(id(s), []):
+            lines.append(f"  at bar {rel}: key {k_}")
         if not s.get("split"):
             more, said = section_extras(s, lo, n, first)
             lines += more
@@ -1591,6 +1792,8 @@ def lead_sheet(demo_path, out_path, title=None, composer="", key=None,
     # sections that are the same as an earlier one, said once
     sig = {}
     for s, lo, hi, rep in units:
+        if s.get("vamp_of"):
+            continue
         key_ = tuple(chord_bars(events, lo, hi, meter, bar_ticks,
                                 grid)[0])
         if key_ in sig:
@@ -1667,6 +1870,144 @@ def _units(secs, spans, prints, find, page):
     return out
 
 
+def _vamps(units, events, struck, meter, bar_ticks, grid, last, find,
+           page):
+    """A section he looped and then kept time over prints the loop once,
+    "vamp till cue, bandleader cues" (he made the demo; he cues it), and
+    what he played on the way out is the next section, named the next
+    number of its letter (C3, then C4)."""
+    used = {s["pm"]["name"] for s, *_ in units}
+    out = []
+    for s, lo, hi, rep in units:
+        pm = s["pm"]
+        said = bool(re.search(r"\bvamp", (pm["label"] or "") + " "
+                              + pm["name"] + " " + " ".join(pm["header"]),
+                              re.I))
+        if rep or (hi - lo + 1) < 4:
+            out.append((s, lo, hi, rep))
+            continue
+        slo, shi = s.get("span", (lo, hi))
+        cb = chord_bars(events, slo, shi, meter, bar_ticks, grid,
+                        song_last=last)[0]
+        bars = {b: cb[b - slo] for b in range(lo, hi + 1)}
+        v = find_vamp(bars, struck, lo, hi, said)
+        if not v:
+            out.append((s, lo, hi, rep))
+            continue
+        p, end = v
+        head = [h for h in pm["header"]
+                if h not in ("open", "vamp till cue")]
+        vpm = dict(pm, header=head + ["vamp till cue, bandleader cues"])
+        if (vpm["label"] or "").strip().lower() == "vamp":
+            vpm["label"] = None          # the header says it already
+        mine = [e for e in s["events"] if e[0] < lo + p]
+        later = [(max(b, end), e, t) for b, e, t in s["events"]
+                 if b >= lo + p]
+        vs = dict(s, pm=vpm, events=mine, vamp_of=True)
+        out.append((vs, lo, lo + p - 1, None))
+        find.append(f"bars {page(lo)}-{page(lo + p - 1)} loop and keep "
+                    f"going through bar {page(end - 1)}, so section "
+                    f"{pm['name']} prints the {p}-bar loop once, vamp "
+                    "till your cue")
+        if end <= hi:
+            m = re.fullmatch(r"([A-Z])(\d*)", pm["name"])
+            k = int(m.group(2) or 1) + 1 if m else 2
+            base = m.group(1) if m else pm["name"]
+            while f"{base}{k}" in used:
+                k += 1
+            nm = f"{base}{k}"
+            used.add(nm)
+            rpm = dict(pm, name=nm, label=None, header=[], events=[],
+                       unknown=[])
+            out.append((dict(s, pm=rpm, events=later), end, hi, None))
+    return out
+
+
+def _key_plan(units, keys, home, first, find, page):
+    """{id(section): [(bar in section, key)]}: where each key change
+    prints. His own words place a change at a bar or a section; a
+    section that comes back (B2 after B) takes the keys B had, at the
+    same bars, unless he said otherwise for it. Said back in the
+    findings so a misheard key is caught before the build."""
+    if not keys:
+        return {}
+    import chartc
+    spans = [(s, lo, hi) for s, lo, hi, _r in units]
+
+    def where_bar(w):
+        if w is None:
+            return first
+        if isinstance(w, int):
+            return w
+        if w.startswith("sec:"):
+            hit = next((lo for s, lo, _hi in spans
+                        if s["pm"]["name"] == w[4:]), None)
+            if hit is None:
+                find.append(f"I heard section {w[4:]} for a key, but "
+                            "there is none, so it was left out")
+            return hit
+        for s, lo, _hi in spans:
+            said = ((s["pm"]["label"] or "") + " " + s["pm"]["name"]
+                    + " " + " ".join(s["pm"]["header"])).lower()
+            if w in said or (w == "solos" and "solo" in said):
+                return lo
+        # words a marker printed inside a section ("Going out")
+        for s, lo, hi in spans:
+            for b, _e, t in s.get("events", []):
+                if w in t.lower() and lo <= b <= hi:
+                    return b
+        find.append(f'I heard "{w}" for a key, but no section is called '
+                    "that, so it was left out")
+        return None
+    told = {}
+    for w, k in keys:
+        b = where_bar(w)
+        if b is None:
+            continue
+        try:
+            chartc.parse_key(k)
+        except SystemExit:
+            find.append(f"I didn't understand the key \"{k}\"; left out")
+            continue
+        told[b] = k
+    plan, model, cur = {}, {}, home
+    for s, lo, hi in spans:
+        m = re.fullmatch(r"([A-Z])\d*", s["pm"]["name"])
+        letter = m.group(1) if m else None
+        inside = {b: k for b, k in told.items() if lo <= b <= hi}
+        if lo == first and first in told:
+            inside[lo] = told[first]
+        if inside:
+            start = inside.get(lo) or (model[letter][0]
+                                       if letter and letter in model
+                                       else cur)
+            moves = sorted((b - lo + 1, k) for b, k in inside.items()
+                           if b > lo)
+        elif letter and letter in model:
+            start, moves = model[letter]
+            moves = [(r, k) for r, k in moves if r <= hi - lo + 1]
+        else:
+            start, moves = cur, []
+        if letter and letter not in model:
+            model[letter] = (start, moves)
+        here = []
+        if start != cur and lo != first:
+            here.append((1, start))
+        run_k = start
+        for r, k in moves:
+            if k != run_k:            # said again, already there
+                here.append((r, k))
+            run_k = k
+        if here:
+            plan[id(s)] = here
+        cur = moves[-1][1] if moves else start
+    # said back in his own numbers, the ones he said them in
+    heard = ", ".join(f"{k} at bar {b}" for b, k in sorted(told.items()))
+    find.append(f"keys as I heard them, in your session's bar numbers: "
+                f"{heard}; sections that come back take the same keys")
+    return plan
+
+
 def _merge(into, other):
     """Another marker's words join a section's own."""
     for k in ("label", "feel", "mode", "chords", "comp"):
@@ -1723,6 +2064,10 @@ def main(argv=None):
                     "\"seven-string guitar\", \"baritone guitar\"); "
                     "\"bass as played\" keeps your octave, \"bass down "
                     "an octave\" moves it")
+    ap.add_argument("--keys", default="",
+                    help="where the key changes, in your own words, "
+                    "with your session's bar numbers: \"F from the top, "
+                    "56 is Ab, 64 Bb, 72 Db, the vamp is Db\"")
     ap.add_argument("--print", action="store_true",
                     help="print the chart instead of writing it")
     a = ap.parse_args(argv)
@@ -1738,7 +2083,8 @@ def main(argv=None):
                             chord_track=a.track, part=a.part,
                             countin=a.countin,
                             split=[s.strip() for s in a.split.split(",")
-                                   if s.strip()])
+                                   if s.strip()],
+                            keys=key_changes(a.keys) if a.keys else ())
     if a.print:
         print(text)
     else:
