@@ -580,6 +580,15 @@ def score_to_chart(xml, score_file, title_hint):
                         'rename one in the score and import again')
             continue
         band.append((label, inst))
+    if not band and find and all("has no notes in it" in f
+                                 for f in find):
+        # a template or a score not started yet: the instruments are
+        # fine, there is just nothing written
+        raise ImportTrouble("This score has no notes in it yet (a "
+                            "template, or a score not started), so "
+                            "there is nothing to chart. Write the music "
+                            "in it and import it again, or start a "
+                            "new chart.")
     if not band:
         raise ImportTrouble("None of this score's parts is an "
                             "instrument Copyist can print yet"
@@ -960,9 +969,15 @@ def song_to_chart(song, source_name):
     if not has_bars:
         # words with no tune yet: they wait in the chart for their form
         for s in song['sections']:
+            # a direction typed on the sheet ("Repeat with modulations")
+            # stays a note above the section it leads into, never words
+            for n in s.get('notes') or ():
+                lines.append(f"# ({n.strip('()[] ')})")
             lines.append(f"# {s['name']}:")
             for w in (s.get('words') or '').splitlines():
                 lines.append(f"#   {w}")
+            for n in s.get('notes_after') or ():
+                lines.append(f"# ({n.strip('()[] ')})")
             lines.append("")
         find.append("words only, so the chart has no form yet; open it "
                     "and tell me the tune, and the words are waiting "

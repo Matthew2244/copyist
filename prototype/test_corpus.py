@@ -10267,6 +10267,90 @@ def check_import_sweep_fixes():
           [l for l in text.split('\n') if 'arranger' in l])
 
 
+def check_text_sweep_fixes():
+    """2026-12-06: every lyric sheet and lead sheet of his on the Mac
+    (Word, Pages, PDF, plain text) through import. What it taught."""
+    import os
+    import tempfile
+    import zipfile
+    import textformats
+    print("\n== What his lyric sheets taught the text import ==")
+
+    def vint(n):
+        out = bytearray()
+        while True:
+            b = n & 0x7f
+            n >>= 7
+            out.append(b | (0x80 if n else 0))
+            if not n:
+                return bytes(out)
+
+    def pb(field, data):
+        return vint(field << 3 | 2) + vint(len(data)) + data
+
+    def snappy_literal(data):
+        out = vint(len(data))
+        for i in range(0, len(data), 60):
+            piece = data[i:i + 60]
+            out += bytes([(len(piece) - 1) << 2]) + piece
+        return out
+
+    body = pb(3, "Part 1:\n\nShine, shine\u2029Shine bright".encode())
+    info = pb(2, vint(1 << 3) + vint(2001) + vint(3 << 3)
+              + vint(len(body)))
+    stream = vint(len(info)) + info + body
+    comp = snappy_literal(stream)
+    iwa = b"\x00" + len(comp).to_bytes(3, "little") + comp
+    with tempfile.TemporaryDirectory() as tmp:
+        p = os.path.join(tmp, "Shine.pages")
+        with zipfile.ZipFile(p, "w") as z:
+            z.writestr("Index/Document.iwa", iwa)
+            z.writestr("preview.jpg", b"not a pdf")
+        try:
+            text, how = textformats.read_text(p)
+        except textformats.ImportTrouble as e:
+            text, how = str(e), ""
+        check("a Pages file's words are read from the file itself",
+              how == "a Pages document" and "Shine, shine\nShine bright"
+              in text, text)
+
+    check("a PDF with a music font is printed music",
+          textformats.printed_music("Piano  A A7", ["ABCDEF+OpusStd"])
+          and textformats.printed_music("x", ["Bravura"])
+          and textformats.printed_music("x", ["FinaleMaestro"]))
+    check("a lyric sheet with stray symbol glyphs is not",
+          not textformats.printed_music(
+              "Every praise is to our God \ue203\ue204" * 12,
+              ["AvenirNext-Regular", "LastResort"])
+          and not textformats.printed_music(
+              "Verse", ["OpusTextStd", "OpusChordsStd", "Helvetica"]))
+
+    song = textformats.parse_song(
+        "Part 1:\n\nShine let your light\nShine bright\n\n"
+        "Part 2:\n\nShine, shine, shine\n\nAltos:\nOoh, ooh\n\n"
+        "(Repeat two more times with modulations)\n\n"
+        "Chorus:\nThis little light\n", "Shine")
+    secs = song["sections"]
+    check("a heading, a blank line, then words: the heading names them",
+          [x["name"] for x in secs] == ["Part 1", "Part 2", "Chorus"]
+          and song["title"] == "Shine",
+          [x["name"] for x in secs])
+    check("a voice part stays in its section, not a verse of its own",
+          "Altos:\nOoh, ooh" in (secs[1]["words"] or ""), secs[1])
+    check("a typed direction is a note, never sung words",
+          secs[2].get("notes") ==
+          ["(Repeat two more times with modulations)"]
+          and "Repeat" not in (secs[2]["words"] or ""), secs[2])
+    song = textformats.parse_song(
+        "Chorus:\nSing it\n\nVerse 2:\nNew words\n\nChorus\n\n",
+        "x")
+    check("a lone 'Chorus' after a chorus still sings it again",
+          [x["name"] for x in song["sections"]]
+          == ["Chorus", "Verse 2", "Chorus 2"]
+          and song["sections"][2]["words"] == "Sing it",
+          [x["name"] for x in song["sections"]])
+
+
 def check_midi_sweep_fixes():
     """2026-12-06: 295 MIDI files (all of his own, a sample of every
     library) run through the interview pressing Enter at every
@@ -10331,6 +10415,59 @@ def check_midi_sweep_fixes():
                 '  horn = trumpet, demo "Tpt" octave +1\n\n'
                 'section A, 1 bars\n  chords: C\n')
     ch = chartc.parse_chart(path)
+    # an old Windows demo song: one bar of 2/4 click, then the tune
+    # in 7/8. The chart was written in 2/4 and every bar fell wrong
+    import io
+    import sys
+    import smf
+    from contextlib import redirect_stdout
+    with tempfile.TemporaryDirectory() as tmp:
+        notes = [(960 + b * 1680 + i * 240, 960 + b * 1680 + i * 240 + 200,
+                  60 + i, 90) for b in range(4) for i in range(7)]
+        smf.write(os.path.join(tmp, "odd piano.mid"), notes, 480, 120,
+                  ts=[(0, 2, 4), (960, 7, 8)])
+        out = os.path.join(tmp, "o", "o.chart")
+        os.makedirs(os.path.dirname(out))
+        old_stdin = sys.stdin
+        sys.stdin = io.StringIO("\n" * 40)
+        try:
+            with redirect_stdout(io.StringIO()):
+                chartnew.interview(out, os.path.join(tmp, "odd piano.mid"))
+        finally:
+            sys.stdin = old_stdin
+        text = open(out).read() if os.path.exists(out) else ""
+        check("a count-in in its own meter: the chart takes the tune's",
+              "meter: 7/8" in text and "countin: 1" in text
+              and "at bar" not in text, text[-400:])
+        try:
+            with redirect_stdout(io.StringIO()):
+                built = chartc.compile_chart(out, os.path.join(tmp, "ob"))
+        except SystemExit as e:
+            built = [str(e)]
+        check("and it builds, every bar where it was played",
+              any(w.endswith(".musicxml") for w in built), built)
+
+    # a MuseScore template: instruments, no notes. It used to say no
+    # instrument could be printed, which sent the writer the wrong way
+    import chartimport
+    xml = ('<score-partwise><part-list><score-part id="P1"><part-name>'
+           'Trumpet in Bb</part-name></score-part></part-list>'
+           '<part id="P1"><measure number="1"><attributes><divisions>1'
+           '</divisions><time><beats>4</beats><beat-type>4</beat-type>'
+           '</time></attributes><note><rest measure="yes"/><duration>4'
+           '</duration></note></measure></part></score-partwise>')
+    with tempfile.TemporaryDirectory() as tmp:
+        src = os.path.join(tmp, "blank.musicxml")
+        open(src, "w").write(xml)
+        try:
+            with redirect_stdout(io.StringIO()):
+                chartimport.import_file(src, os.path.join(tmp, "c"))
+            said = ""
+        except chartimport.ImportTrouble as e:
+            said = str(e)
+        check("a score with no notes yet says so, not 'no instrument'",
+              said.startswith("This score has no notes in it yet"), said)
+
     check("band lines read 'octave +1', with or without a demo track",
           [b['demo_octave'] for b in ch['band']] == [1, 1],
           [b.get('demo_octave') for b in ch['band']])
@@ -11370,6 +11507,7 @@ if __name__ == "__main__":
     check_four_bars_a_line()
     check_comping_lines_one_staff()
     check_midi_sweep_fixes()
+    check_text_sweep_fixes()
     check_import_sweep_fixes()
     check_lead_sheet_from_markers()
     check_medley_round()

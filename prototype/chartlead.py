@@ -1739,7 +1739,9 @@ def lead_sheet(demo_path, out_path, title=None, composer="", key=None,
             # before his chords come in): nothing of his to play back,
             # so the part rests there
             mode = "tacet"
-        if take and len(played) > 1:
+        # always: after a vamp the page runs ahead of the demo, so a
+        # plain "as played" fetched bars he never played (Elder's outro)
+        if take and played:
             take += " bars " + " and ".join(
                 f"{a}-{b}" if b > a else f"{a}" for a, b in played)
         if mode == "hits":

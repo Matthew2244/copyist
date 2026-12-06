@@ -713,6 +713,12 @@ def interview(out_path, demo_path, composer='', cfg=None):
               f"title: {title}"]
     if composer:
         lines.append(f"composer: {composer}")
+    # a count-in in its own meter (a 2/4 click before a 7/8 tune): the
+    # song's meter is the one its first bar is in, not the click's
+    if meter_events:
+        m1 = tuple(dm.meter_of(int(countin or 0) + 1))
+        if m1 != tuple(meter):
+            meter = m1
     lines += [f"key: {key}",
               f"meter: {meter[0]}/{meter[1]}",
               f"tempo: {tempo}" if tempo else "# tempo: none stated",
@@ -782,6 +788,8 @@ def interview(out_path, demo_path, composer='', cfg=None):
         printed = b - int(countin or 0)
         if 2 <= printed <= total:
             lines.append(f"  at bar {printed}: meter {n}/{d}")
+        elif printed < 2 and (n, d) == tuple(meter):
+            pass        # the song's own first meter: the header says it
         else:
             lines.append(f"# the demo goes to {n}/{d} at its bar {b}, "
                          "outside this section's bars")

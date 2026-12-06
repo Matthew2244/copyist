@@ -503,6 +503,50 @@ def _pdftotext():
     return None
 
 
+# what a notation program's music font leaves in a PDF's text: Finale
+# and Sibelius fonts put noteheads, rests and multirests on these
+# letters; SMuFL fonts (Dorico's Bravura, MuseScore's Leland) put every
+# symbol in the private use area
+_NOTATION = set("œ˙‰∑ÓŒ")
+# the music fonts notation programs embed (Sibelius's Opus, Inkpen2,
+# Reprise, Helsinki, Norfolk; Finale's Maestro, Petrucci, Engraver,
+# Broadway, Jazz, Ash; SMuFL's Bravura, Petaluma, Leland, Sebastian,
+# Gootville; LilyPond's Emmentaler), not their text and chord fonts
+MUSIC_FONTS = re.compile(
+    r"bravura|leland|petaluma|sebastian|gootville|emmentaler|feta\d|"
+    r"maestro|petrucci|engraver|finale(?:broadway|jazz|ash)|"
+    r"opus(?!text|chord|metronome|figured|roman|function|ornaments)|"
+    r"inkpen2(?!text|chord)|reprise(?!text|chord|script|title)|"
+    r"helsinki(?!text|chord)|norfolk(?!text|chord)|mscore|lilyjazz")
+
+
+def printed_music(text, fonts=()):
+    """True for a score or lead sheet, not a chord sheet or lyrics: a
+    music font among the PDF's fonts, or (when the fonts can't be
+    listed) a page of Finale and Sibelius notehead letters."""
+    for f in fonts:
+        if MUSIC_FONTS.search(re.sub(r"^[A-Z]{6}\+|[\s_-]", "",
+                                     f).lower()):
+            return True
+    marks = sum(c in _NOTATION for c in text)
+    words = len(re.findall(r"[A-Za-z]{3,}", text))
+    return marks >= 20 and marks >= words / 4
+
+
+def _pdf_fonts(tool, path):
+    """The font names a PDF embeds, by poppler's pdffonts beside
+    pdftotext; empty when it isn't there."""
+    pf = os.path.join(os.path.dirname(tool), 'pdffonts')
+    if not os.path.exists(pf):
+        return []
+    try:
+        r = subprocess.run([pf, path], capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    lines = r.stdout.decode('utf-8', 'replace').splitlines()[2:]
+    return [ln.split()[0] for ln in lines if ln.split()]
+
+
 def _pdf_text(path):
     name = os.path.basename(path)
     tool = _pdftotext()
@@ -522,6 +566,14 @@ def _pdf_text(path):
         raise ImportTrouble(f"{name} wouldn't open as a PDF; it may be "
                             "damaged or locked.")
     text = r.stdout.decode('utf-8', 'replace')
+    if printed_music(text, _pdf_fonts(tool, path)):
+        raise ImportTrouble(
+            f"{name} is printed music, notes on staves, and from a PDF "
+            "I can read words and chord symbols but not notes. In the "
+            "program that made it (Sibelius, Finale, Dorico, MuseScore), "
+            "export MusicXML and bring that in. With only the PDF, a "
+            "music scanning app (Audiveris is free) can turn it into "
+            "MusicXML.")
     if not text.strip():
         raise ImportTrouble(f"{name} has pictures of pages but no text in "
                             "it; bring in the original document instead, "
@@ -529,11 +581,137 @@ def _pdf_text(path):
     return text
 
 
+# ---- Pages: the words themselves, from the document's own archive.
+# Pages 5 and later keep the text in Index/Document.iwa: chunks of
+# Snappy-compressed protocol buffers (Apple's iWork archive). The body
+# and every text box is a text-storage message (type 2001) whose field
+# 3 is the text, exactly as typed. Read here in plain Python, no tools:
+# a Mac with no Pages, Windows and Linux read it alike.
+
+def _varint(b, i):
+    r = s = 0
+    while True:
+        c = b[i]
+        i += 1
+        r |= (c & 0x7f) << s
+        s += 7
+        if c < 0x80:
+            return r, i
+
+
+def _unsnappy(b):
+    _n, i = _varint(b, 0)
+    out = bytearray()
+    while i < len(b):
+        t = b[i]
+        i += 1
+        k = t & 3
+        if k == 0:
+            ln = t >> 2
+            if ln >= 60:
+                nb = ln - 59
+                ln = int.from_bytes(b[i:i + nb], 'little')
+                i += nb
+            ln += 1
+            out += b[i:i + ln]
+            i += ln
+            continue
+        if k == 1:
+            ln, off = 4 + ((t >> 2) & 7), ((t >> 5) << 8) | b[i]
+            i += 1
+        elif k == 2:
+            ln, off = (t >> 2) + 1, int.from_bytes(b[i:i + 2], 'little')
+            i += 2
+        else:
+            ln, off = (t >> 2) + 1, int.from_bytes(b[i:i + 4], 'little')
+            i += 4
+        if not 0 < off <= len(out):
+            raise ValueError("bad copy")
+        for _ in range(ln):
+            out.append(out[-off])
+    return bytes(out)
+
+
+def _pb_fields(b):
+    i, out = 0, []
+    while i < len(b):
+        key, i = _varint(b, i)
+        f, w = key >> 3, key & 7
+        if w == 0:
+            v, i = _varint(b, i)
+        elif w == 2:
+            ln, i = _varint(b, i)
+            v = b[i:i + ln]
+            i += ln
+        elif w == 1:
+            v, i = b[i:i + 8], i + 8
+        elif w == 5:
+            v, i = b[i:i + 4], i + 4
+        else:
+            raise ValueError("bad wire type")
+        out.append((f, w, v))
+    return out
+
+
+def iwa_texts(raw):
+    """The text storages of one .iwa file, in order."""
+    data, i = b'', 0
+    while i + 4 <= len(raw):
+        ln = int.from_bytes(raw[i + 1:i + 4], 'little')
+        data += _unsnappy(raw[i + 4:i + 4 + ln])
+        i += 4 + ln
+    texts, i = [], 0
+    while i < len(data):
+        ln, i = _varint(data, i)
+        info = _pb_fields(data[i:i + ln])
+        i += ln
+        for f, w, v in info:
+            if f != 2 or w != 2:
+                continue
+            mi = {ff: vv for ff, ww, vv in _pb_fields(v) if ww == 0}
+            body = data[i:i + mi.get(3, 0)]
+            i += mi.get(3, 0)
+            if mi.get(1) == 2001:
+                for ff, ww, vv in _pb_fields(body):
+                    if ff == 3 and ww == 2:
+                        texts.append(vv.decode('utf-8', 'replace'))
+    return texts
+
+
+def _pages_archive_text(path):
+    """The typed words of a Pages document, or None."""
+    raw = None
+    try:
+        if os.path.isdir(path):
+            loose = os.path.join(path, 'Index', 'Document.iwa')
+            packed = os.path.join(path, 'Index.zip')
+            if os.path.exists(loose):
+                with open(loose, 'rb') as f:
+                    raw = f.read()
+            elif zipfile.is_zipfile(packed):
+                with zipfile.ZipFile(packed) as z:
+                    raw = z.read('Index/Document.iwa')
+        elif zipfile.is_zipfile(path):
+            with zipfile.ZipFile(path) as z:
+                if 'Index/Document.iwa' in z.namelist():
+                    raw = z.read('Index/Document.iwa')
+        if raw is None:
+            return None
+        texts = [t.replace('\u2029', '\n').replace('\u2028', '\n')
+                 for t in iwa_texts(raw) if t.strip()]
+    except (ValueError, IndexError, KeyError, OSError, zipfile.BadZipFile):
+        return None
+    return "\n\n".join(texts) if texts else None
+
+
 def _pages_text(path):
-    """Pages files carry a PDF preview of the document; poppler reads
-    that. Newer Pages files sometimes carry only a picture preview, and
-    then the honest answer is to export from Pages."""
+    """The words as typed, from the document's own archive; failing
+    that the PDF preview some Pages files carry; failing both, the
+    honest answer is to export from Pages."""
     name = os.path.basename(path.rstrip(os.sep))
+    text = _pages_archive_text(path)
+    if text:
+        return text
     pdf = None
     if os.path.isdir(path):
         cand = os.path.join(path, 'QuickLook', 'Preview.pdf')
@@ -847,7 +1025,10 @@ SECTION_WORD = (r'(?:intro|verse|chorus|pre[- ]?chorus|post[- ]?chorus'
                 r'|bridge|outro|refrain|interlude|instrumental|solo|tag'
                 r'|coda|break|breakdown|ending|hook|vamp|turnaround'
                 r'|head|out[- ]?chorus|middle (?:8|eight)|link|riff'
-                r'|reprise|fade(?: out)?|[a-h] section|section [a-h])')
+                r'|reprise|fade(?: out)?|[a-h] section|section [a-h]'
+                # choir and worship sheets number their parts: "Part 2:",
+                # "(Section 1)"; numbered only, so "Part of me" is words
+                r'|part[ \t]*\d+|section[ \t]*\d+)')
 _NAME = r'(?P<name>' + SECTION_WORD + r'(?:[ \t]*\d+)?)'
 _REP = (r'(?:[ \t]*\(?[x\u00d7][ \t]*(?P<rep1>\d+)\)?'
         r'|[ \t]*\(?(?P<rep2>\d+)[ \t]*[x\u00d7]\)?)?')
@@ -1113,6 +1294,7 @@ class _Stanza:
     def __init__(self, label=None, repeat=False):
         self.label, self.repeat = label, repeat
         self.bars, self.words = [], []
+        self.note = False         # a one-line direction, not words
         self.word_starts = []     # the bar (0-based) each words line opens on
 
 
@@ -1145,7 +1327,14 @@ def finish_sections(stanzas, ctx):
     come back verbatim is a Chorus; the rest are Verse 1, Verse 2 ...;
     a header with nothing under it repeats the last section of that
     name."""
-    st = [s for s in stanzas if s.bars or s.words or s.label]
+    st, waiting = [], []
+    for s in stanzas:
+        if s.note:
+            waiting.append(s.words[0])
+        elif s.bars or s.words or s.label:
+            s.notes = waiting
+            waiting = []
+            st.append(s)
     for s in st:
         if s.label and not s.bars and not s.words:
             s.repeat = True
@@ -1179,7 +1368,7 @@ def finish_sections(stanzas, ctx):
             src = last.get(base)
             if src is None:
                 continue
-            out.append({'name': assign(base),
+            out.append({'name': assign(base), 'notes': s.notes,
                         'bars': [list(b) for b in src['bars']],
                         'words': src['words'],
                         'word_starts': src.get('word_starts')})
@@ -1193,13 +1382,16 @@ def finish_sections(stanzas, ctx):
         else:
             label = ('Intro' if idx == 0 else
                      'Outro' if idx == len(st) - 1 else 'Interlude')
-        sec = {'name': assign(label), 'bars': s.bars,
+        sec = {'name': assign(label), 'notes': s.notes,
+               'bars': s.bars,
                'words': "\n".join(s.words) if s.words else None,
                'word_starts': (list(s.word_starts)
                                if len(s.word_starts) == len(s.words)
                                else None)}
         out.append(sec)
         last[_label_base(label)] = sec
+    if waiting and out:
+        out[-1]['notes_after'] = waiting
     return out
 
 
@@ -1447,11 +1639,16 @@ def parse_chordsheet(text, name_hint='Untitled', kind='chordsheet'):
         if not s:
             if cur is None:
                 continue
+            if (kind == 'lyrics' and not cur.label and not cur.bars
+                    and len(cur.words) == 1
+                    and DIRECTION.fullmatch(cur.words[0])):
+                cur.note = True
             if cur.bars or cur.words:
                 if cur.label:
                     seen.add(_label_base(canon_label(cur.label)))
+                    seen.add(canon_label(cur.label))
                 cur = None
-            elif cur.label and _label_base(canon_label(cur.label)) in seen:
+            elif cur.label and _called_back(cur.label, seen):
                 # 'Chorus' alone above a blank line, after a chorus was
                 # already written out: an instruction to sing it again
                 cur.repeat = True
@@ -1468,6 +1665,7 @@ def parse_chordsheet(text, name_hint='Untitled', kind='chordsheet'):
                 cur.repeat = True
             if cur is not None and cur.label and (cur.bars or cur.words):
                 seen.add(_label_base(canon_label(cur.label)))
+                seen.add(canon_label(cur.label))
             if h[3]:
                 stanzas.append(_Stanza(h[0], repeat=True))
                 cur = None
@@ -1486,6 +1684,17 @@ def parse_chordsheet(text, name_hint='Untitled', kind='chordsheet'):
         if re.fullmatch(r'\(?\s*(?:repeat|rpt\.?)\s*(?:x\s*\d+)?\s*\)?', s,
                         re.I):
             continue
+        if (cur is None and kind == 'lyrics' and stanzas
+                and stanzas[-1].words and not stanzas[-1].repeat
+                and not stanzas[-1].note
+                and (stanzas[-1].label
+                     or VOICE_LINE.fullmatch(stanzas[-1].words[0]))
+                and VOICE_LINE.fullmatch(s)):
+            # "Altos:" over their own lines inside Part 3: the parts a
+            # choir sings together, one section, not a verse each
+            cur = stanzas[-1]
+            cur.words.append(s)
+            continue
         ensure()
         if kind == 'chordsheet' and is_chord_line(s):
             prev = cur.bars[-1][-1][1] if cur.bars else None
@@ -1500,6 +1709,36 @@ def parse_chordsheet(text, name_hint='Untitled', kind='chordsheet'):
             sec['bars'] = []
     song['findings'] = ctx.finish()
     return song
+
+
+VOICE_LINE = re.compile(
+    r"\(?\s*(?:all|choir|lead|leader|soloist|solo|sopranos?|altos?|"
+    r"tenors?|basses|baritones?|men|women|ladies|guys|unison|everyone|"
+    r"congregation|praise team|group|call|response)(?:[’']s)?"
+    r"(?:\s*\d+)?"
+    r"(?:\s*(?:and|&|/)\s*\w+(?:[’']s)?)?\s*:?\s*\)?", re.I)
+
+
+# a line on its own that tells the singers something rather than
+# being sung: "(subject to change)", "Repeat two more times with
+# modulations", "Song 2: Safety", "Key change"
+DIRECTION = re.compile(
+    r"\(.*\)|\[.*\]|(?:repeat|note|key change|modulat|song \d+\b|"
+    r"medley|tacet|vamp|fade|instrumental|spoken|ad[- ]lib|sing it|"
+    r"x\s*\d|\d+\s*x\b|all sing|everyone sing|until cue|on cue|"
+    r"drums? (?:in|out)|band (?:in|out)|(?:soloist|choir|altos?|"
+    r"sopranos?|tenors?|basses)\b.*\b(?:sing|in|out|here|only|"
+    r"twice|again)\b).*", re.I)
+
+
+def _called_back(label, seen):
+    """A heading alone above a blank line sings a section again only
+    when that section was already written: 'Chorus' after any chorus,
+    but 'Verse 2' or 'Part 2' only after a Verse 2 or Part 2 itself.
+    Otherwise it heads the words below it, the way most lyric sheets
+    are typed ('Part 2:', a blank line, then the words)."""
+    c = canon_label(label)
+    return c in seen if re.search(r'\d$', c) else _label_base(c) in seen
 
 
 def parse_lyrics(text, name_hint='Untitled'):

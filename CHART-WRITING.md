@@ -1487,8 +1487,7 @@ which one at the editing desk.
 ### Words and chords, from any text
 
 Plain text, Markdown, RTF, Word, OpenDocument, HTML, a PDF with real
-text in it, and Pages (through the preview it keeps) all read. Copyist
-works out what the words are:
+text in it, and Pages all read. Copyist works out what the words are:
 
 - **A ChordPro song** (`[G]Evening comes down [C]slow`, with
   `{start_of_chorus}` and friends): the verses and choruses become
@@ -1504,11 +1503,20 @@ works out what the words are:
   whole form, bar by bar, repeats and endings written out.
 - **Just the words**: stanzas become sections waiting for a tune, a
   stanza that comes back is named Chorus, and the chart asks you to
-  tell it the tune. With a chart already open, the app asks whether the
+  tell it the tune. A heading names the words under it, even with a
+  blank line between ("Part 2:", "(Section 1)", "Verse:"). A voice
+  part inside a section ("Altos:", "Soloist 2:") stays in that section,
+  and a line that tells the singers something ("Repeat with
+  modulations", "Song 2: Safety", anything in brackets) stays a note
+  above the section it leads into, never sung words. With a chart already open, the app asks whether the
   words belong to it; `chart import words.docx --into "My Tune.chart"`
   does the same from the terminal, placing each stanza beside the
   section with its name, as comments, so no page changes until you
   place them.
+
+A PDF of printed music (a lead sheet or score from Sibelius, Finale,
+Dorico or MuseScore) can't be read from the PDF: Copyist says so and
+asks for the MusicXML export, which brings in every note.
 
 When a sheet only says which chords, not how long, each chord gets one
 bar and the findings say so, so you can give the real lengths at the
