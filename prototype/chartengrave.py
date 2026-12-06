@@ -1704,6 +1704,31 @@ def share_line(naturals, floors, room):
     return [f * min(k, 1.0) for f in floors]
 
 
+def lower_resting(system, staves):
+    """True when a two-staff keyboard line's lower staff holds nothing
+    but rests in every bar: no note, no clef or key news of its own.
+    A choir's staves never fold (each carries its own singers)."""
+    if staves != 2:
+        return False
+    for m, _w in system:
+        if m.get('_choir') or m.get('_satb') or m['multi']:
+            return False
+        if 2 in (m['show'].get('clef') or {}):
+            return False
+        for _p, ns, st, _v in m['events']:
+            if st >= 2 and any(not n.rest for n in ns):
+                return False
+    return True
+
+
+def upper_only(meas):
+    """The bar as a one-staff line draws it: the lower staff's rests
+    gone, everything else (chords, dynamics, pedal) left in place."""
+    m = dict(meas)
+    m['events'] = [e for e in meas['events'] if e[2] == 1]
+    return m
+
+
 def engrave(xml_path, pdf_path, look=None):
     """One of our documents -> a PDF, or (False, why). A single part
     gets the part treatment; several parts get the conductor score.
@@ -1758,9 +1783,19 @@ def engrave(xml_path, pdf_path, look=None):
     pname = keyed_name(names.get(pids[0], ''), xml, pids[0])
     staves = measures[0]['state']['staves'] if measures else 1
     gap = staff_gap(measures)
-    ph = part_height(staves, gap, words_below(measures))
+    below = words_below(measures)
+    ph = part_height(staves, gap, below)
 
     for si, system in enumerate(systems):
+        # a piano line whose left hand only rests (the slash sections
+        # of a comping part) prints on one staff, the way the books
+        # hide an empty staff; the first system keeps both so the
+        # player sees the whole instrument once
+        solo = si > 0 and lower_resting(system, staves)
+        if solo:
+            system = [(upper_only(m), w) for m, w in system]
+        nst = 1 if solo else staves
+        sph = part_height(nst, gap, below)
         # a bar whose changes climb over a high note lifts its header
         # lane too; the system comes down the page by the same amount
         # so the lift never lands in the system above
@@ -1769,17 +1804,17 @@ def engrave(xml_path, pdf_path, look=None):
         # every verse past the first takes a lyric line of its own,
         # and the system below moves down to make the room
         extra = (verse_count([m for m, _ in system]) - 1) * VERSE_STEP
-        if y - lift - (ph + SYS_GAP + extra) < MARGIN - SYS_GAP:
+        if y - lift - (sph + SYS_GAP + extra) < MARGIN - SYS_GAP:
             pdf.new_page()
             y = PAGE_H - MARGIN - 2 * SP
             first_page = False
         y -= lift
-        tops = staff_tops(y, staves, gap)
-        if staves > 1:
+        tops = staff_tops(y, nst, gap)
+        if nst > 1:
             draw_brace(pdf, MARGIN - 2, tops[0], tops[-1] - STAFF)
             pdf.line(MARGIN, tops[0], MARGIN, tops[-1] - STAFF, w=1.2)
         if si == 0:
-            draw_part_name(pdf, MARGIN - (14 if staves > 1 else 4),
+            draw_part_name(pdf, MARGIN - (14 if nst > 1 else 4),
                            (tops[0] + tops[-1] - STAFF) / 2 - 3, pname)
         x = MARGIN
         state = system[0][0]['state']

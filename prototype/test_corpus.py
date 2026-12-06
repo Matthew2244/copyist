@@ -10184,6 +10184,49 @@ def check_lead_sheet_ballad_voicings():
 
 
 
+def check_comping_lines_one_staff():
+    """2026-12-06: the piano part printed an empty left-hand staff
+    under every slash section. Book piano parts hide it: a line where
+    the left hand only rests prints on one staff."""
+    import chartengrave as ce
+    print("\n== A comping line prints on one staff ==")
+
+    def note(xml_):
+        return ce._parse_note(xml_)
+    slash = '<note><pitch><step>B</step><octave>4</octave></pitch>' \
+        '<duration>24</duration><type>quarter</type>' \
+        '<notehead>slash</notehead></note>'
+    rest = '<note><rest measure="yes"/><duration>96</duration></note>'
+    low = '<note><pitch><step>F</step><octave>2</octave></pitch>' \
+        '<duration>96</duration><type>whole</type></note>'
+
+    def bar(lh, **kw):
+        m = {'num': '1', 'multi': 0, 'show': {}, 'chords': [(0, 'F7')],
+             'events': [(k * 24, [note(slash)], 1, 1) for k in range(4)]
+             + [(0, [note(lh)], 2, 2)], 'dyn': [(0, 'mf')]}
+        m.update(kw)
+        return m
+
+    comp = [(bar(rest), 50) for _ in range(4)]
+    check("a line whose left hand only rests folds to one staff",
+          ce.lower_resting(comp, 2))
+    check("one written left-hand note keeps the grand staff",
+          not ce.lower_resting(comp[:3] + [(bar(low), 50)], 2))
+    check("a choir's lower staff never folds",
+          not ce.lower_resting([(bar(rest, _choir=True), 50)], 2))
+    check("a lower-staff clef change keeps the grand staff",
+          not ce.lower_resting([(bar(rest, show={'clef': {2: 'G'}}),
+                                 50)], 2))
+    check("an organ's three staves are left alone",
+          not ce.lower_resting(comp, 3))
+    m = ce.upper_only(comp[0][0])
+    check("the folded bar keeps its slashes, chords and dynamics",
+          len(m['events']) == 4 and all(e[2] == 1 for e in m['events'])
+          and m['chords'] and m['dyn'])
+    check("folding a bar leaves the original untouched",
+          len(comp[0][0]['events']) == 5)
+
+
 def check_four_bars_a_line():
     """2026-12-06, the What The Elder's Said parts came back needing
     formatting: four bars a line, as Charlie Rosen's and David
@@ -11173,6 +11216,7 @@ if __name__ == "__main__":
     check_streamline()
     check_flower_read()
     check_four_bars_a_line()
+    check_comping_lines_one_staff()
     check_lead_sheet_from_markers()
     check_medley_round()
     check_watch_me_ending()

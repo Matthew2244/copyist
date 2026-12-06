@@ -1680,7 +1680,10 @@ pickup bar rides on the intro's first line. Bars dense enough that
 four can't fit print two a line, never three. The bar number prints
 at the start of each line, and a chord pushed on the and of four hangs
 over the barline into the next bar, the way a printed chart writes
-it. The conductor score runs eight bars a system. Every section closes
+it. In a piano part, a line where the left hand only rests (the
+slash sections of a comping part) prints on one staff, as the books
+hide an empty staff; the first line always shows both staves. The
+conductor score runs eight bars a system. Every section closes
 with a double bar, the last bar gets the final bar, and in the parts a
 stretch of waiting prints as one bar carrying its count: sixteen bars
 of rest is one measure with a 16 over it, never sixteen empty bars. A
