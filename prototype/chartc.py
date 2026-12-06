@@ -24,6 +24,7 @@ Usage: chartc.py <file.chart> [-o outdir]
 import os
 import re
 import sys
+from fractions import Fraction
 import argparse
 
 import chartdemo
@@ -812,6 +813,15 @@ def fail(msg):
 # ------------------------------------------------------------- parsing
 
 def parse_beat(tok):
+    # a sixteenth push, as a drummer counts it: 4e is the e of four,
+    # 4a the a of four (also 4.25 and 4.75); funk and gospel books
+    # push changes there, and rounding them to the and moved them
+    m = re.fullmatch(r'(\d+)([ea])', tok)
+    if m:
+        return int(m.group(1)) + (0.25 if m.group(2) == 'e' else 0.75)
+    m = re.fullmatch(r'(\d+)\.(25|75)', tok)
+    if m:
+        return int(m.group(1)) + int(m.group(2)) / 100
     m = re.fullmatch(r'(\d+)\+', tok)
     if m:
         return int(m.group(1)) + 0.5
@@ -824,13 +834,24 @@ def parse_beat(tok):
     fail(f"cannot read beat '{tok}'")
 
 
+def beat_token(beat):
+    """A beat as the chart writes it: 3, 3+ (the and), 3e, 3a."""
+    whole = int(beat)
+    return str(whole) + {0.0: '', 0.25: 'e', 0.5: '+', 0.75: 'a'}.get(
+        round((beat - whole) * 4) / 4, '')
+
+
 def split_chord(sym):
     """'Bb7' -> ('B', -1, '7'); 'nc' -> None; bass slash split off."""
     if sym == 'nc':
         return None
     bass = None
-    if '/' in sym:
-        sym, bass = sym.split('/', 1)
+    # 6/9 is a chord, not a bass note: only a note name after the
+    # last slash is a bass (Jeannine's E6/9 had crashed the build)
+    sb = re.fullmatch(r'(.+)/([A-G][b#]?)', sym)
+    if sb:
+        sym, bass = sb.groups()
+    sym = sym.replace('6/9', '69')
     m = re.fullmatch(r'([A-G])([b#]?)(.*)', sym)
     if not m or m.group(1) not in STEP:
         fail(f"cannot read chord '{sym}'")
@@ -862,7 +883,9 @@ def parse_bars(text, where):
     text = re.sub(r'(?:(?<=^)|(?<=,))\s*\(\s*([^()]*?)\s*\)\s*x(\d+)',
                   lambda m: ", ".join([m.group(1)] * int(m.group(2))),
                   text)
-    bad = re.sub(r'\((?:[b#]\d+)+\)', '', text)  # alterations are fine
+    # an engraver's parentheses on a chord, D7(#9) or Bbm(maj7) or
+    # C(add9), belong to the chord; only a free-standing ( is a group
+    bad = re.sub(r'(?<=[0-9A-Za-z#])\([^()\s,]+\)', '', text)
     if '(' in bad or ')' in bad:
         fail(f"unmatched parenthesis in {where} — a group is "
              "( chords ) xN, nothing nested")
@@ -1898,6 +1921,52 @@ def source_part_name(xml, pid):
     return pid
 
 
+REST_TYPES = [(Fraction(4), 'whole', 0), (Fraction(3), 'half', 1),
+              (Fraction(2), 'half', 0), (Fraction(3, 2), 'quarter', 1),
+              (Fraction(1), 'quarter', 0), (Fraction(3, 4), 'eighth', 1),
+              (Fraction(1, 2), 'eighth', 0), (Fraction(1, 4), '16th', 0),
+              (Fraction(1, 8), '32nd', 0)]
+
+
+def fill_short_bar(content, want, div):
+    """A bar the score left short (Sibelius exports drop a hidden or
+    deleted rest, Emotions' drums bar 102: one dotted half in a 6/4
+    bar) gets its missing beats as rests in voice 1, so one slip in
+    the source never stops the whole build. Marked `_filled` for the
+    findings. A full or overfull bar comes back untouched."""
+    pos = reach = 0
+    for el in re.finditer(r'<(note|backup|forward)\b.*?</\1>', content,
+                          re.S):
+        t = el.group(0)
+        d = re.search(r'<duration>(\d+)</duration>', t)
+        d = int(d.group(1)) if d else 0
+        if t.startswith('<backup'):
+            pos -= d
+        elif t.startswith('<forward') or (
+                '<chord/>' not in t and '<grace' not in t):
+            pos += d
+        reach = max(reach, pos)
+    if not reach or reach >= want:
+        return content
+    add = []
+    if pos < reach:
+        add.append(f'<forward><duration>{reach - pos}</duration>'
+                   '</forward>')
+    left = Fraction(want - reach, div)
+    while left > 0:
+        q, typ, dot = next((r for r in REST_TYPES if r[0] <= left),
+                           (left, '32nd', 0))
+        add.append(f'<note><rest/><duration>{int(q * div)}</duration>'
+                   f'<voice>1</voice><type>{typ}</type>'
+                   + ('<dot/>' if dot else '') + '</note>')
+        left -= q
+    add.append('<!-- _filled -->')
+    # before the closing barline, if the bar has one
+    m = re.search(r'<barline\b(?![^>]*location="left")', content)
+    cut = m.start() if m else len(content)
+    return content[:cut] + ''.join(add) + content[cut:]
+
+
 def load_source(path):
     # a Sibelius export writes `<chord />`; lifted bars must carry the
     # compact form every reader downstream expects
@@ -1908,9 +1977,18 @@ def load_source(path):
     for pid in order:
         body = re.search(r'<part id="%s">(.*?)</part>' % pid, xml, re.S).group(1)
         ms = {}
-        for num, content in re.findall(
-                r'<measure [^>]*?number="([^"]+)"[^>]*>(.*?)</measure>',
-                body, re.S):
+        mdiv, meter = 8, (4, 4)
+        for k, (attrs, num, content) in enumerate(re.findall(
+                r'<measure ([^>]*?)number="([^"]+)"[^>]*>(.*?)</measure>',
+                body, re.S)):
+            d_ = re.search(r'<divisions>(\d+)</divisions>', content)
+            mdiv = int(d_.group(1)) if d_ else mdiv
+            t_ = re.search(r'<beats>(\d+)</beats>\s*<beat-type>(\d+)',
+                           content)
+            meter = (int(t_.group(1)), int(t_.group(2))) if t_ else meter
+            if 'implicit="yes"' not in attrs:   # a pickup is short
+                content = fill_short_bar(content, mdiv * 4 * meter[0]
+                                         // meter[1], mdiv)
             ms[num] = content
         dv = re.search(r'<divisions>(\d+)</divisions>', body)
         staves = re.search(r'<staves>(\d+)</staves>', body)

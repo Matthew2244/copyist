@@ -186,7 +186,7 @@ def harmony_symbol(t, simplified):
     if text and text.group(1).strip():
         text_q = (text.group(1).strip().replace('Δ', 'maj')
                   .replace('ø', 'm7b5').replace('°', 'dim')
-                  .replace('−', 'm'))
+                  .replace('−', 'm').replace('6/9', '69'))
     # the engraver's text first, but WITH the degrees it stores apart:
     # a text of "13" and a flat nine as a degree is Ab13b9, not Ab13
     # (checked against a reference Bolivia: every alteration was being
@@ -235,10 +235,13 @@ def resolve_instrument(name, sound, transpose, staves, perc, clef):
         if c in chartc.HORNS:
             return c, None
     if sound:
-        tail = sound.split('.')[-1].replace('-', ' ')
-        c = chartc.canonical_instrument(tail)
-        if c in chartc.HORNS:
-            return c, None
+        bits = sound.split('.')
+        tail = bits[-1].replace('-', ' ')
+        for c in (tail, f"{tail} {bits[-2]}" if len(bits) > 1 else '',
+                  f"{tail} sax" if 'saxophone' in bits else ''):
+            c = chartc.canonical_instrument(c) if c else ''
+            if c in chartc.HORNS:
+                return c, None
     # a bare "Alto" or "Tenor" in a band score is a saxophone, and the
     # part's own transposition says which instrument it is
     by_transpose = {-2: ('trumpet', 'clarinet', 'soprano sax'),
@@ -317,12 +320,12 @@ def score_to_chart(xml, score_file, title_hint):
     comp = credit('composer')
     arranger = " ".join(credit('arranger'))
     for ln in list(comp):
-        if re.match(r'(arr\.?|arranged by|arr:)\s*', ln, re.I):
+        if re.match(r'(arranged by|arranged|arr:|arr\.?)\s*', ln, re.I):
             comp.remove(ln)
-            arranger = arranger or re.sub(r'^(arr\.?|arranged by|arr:)'
+            arranger = arranger or re.sub(r'^(arranged by|arranged|arr:|arr\.?)'
                                           r'\s*', '', ln, flags=re.I)
     composer = " ".join(comp)
-    arranger = re.sub(r'^(arr\.?|arranged by|arr:)\s*', '', arranger,
+    arranger = re.sub(r'^(arranged by|arranged|arr:|arr\.?)\s*', '', arranger,
                       flags=re.I)
     if re.search(r'\[[^\]]*\]', arranger):
         arranger = ''
@@ -402,13 +405,20 @@ def score_to_chart(xml, score_file, title_hint):
             # a pickup only if the bar is really short — some programs
             # number a full opening bar 0. Measured across every part:
             # the furthest any part reaches is the bar's true length.
-            reach = 0
+            # each part counts in its own divisions (Finale writes 24
+            # in one, 240 in the next): compared in quarter notes, or
+            # a fine-grained part looked longer than the bar
+            reach = Fraction(0)
             for b_ in bodies.values():
                 m0 = re.search(r'<measure [^>]*>(.*?)</measure>', b_, re.S)
-                reach = max(reach, bar_reach(m0.group(1)) if m0 else 0)
-            full = div * 4 * meter0[0] // meter0[1]
+                if not m0:
+                    continue
+                d_ = re.search(r'<divisions>(\d+)</divisions>', m0.group(1))
+                reach = max(reach, Fraction(bar_reach(m0.group(1)),
+                                            int(d_.group(1)) if d_ else div))
+            full = Fraction(4 * meter0[0], meter0[1])
             if 0 < reach < full:
-                pickup_q = Fraction(reach, div)
+                pickup_q = reach
     # tempo and holds live on whichever staff the program put them on
     # (usually the top one, often a transposing horn): every part is
     # read for them, the first sets the header, later ones are changes
@@ -497,7 +507,11 @@ def score_to_chart(xml, score_file, title_hint):
                     off = re.search(r'<offset>(-?\d+)</offset>', t)
                     p = pos + (int(off.group(1)) if off else 0)
                     unit = hdiv * 4 / hmeter[1]
-                    beat = round((p / unit) * 2) / 2 + 1
+                    # nearest sixteenth (a push on the a of four
+                    # rounded to the and had landed on beat five, past
+                    # the barline), never past the bar's last one
+                    beat = min(round((p / unit) * 4) / 4 + 1,
+                               hmeter[0] + 0.75)
                     if all(b != beat for b, _ in got):
                         # two chord layers (a second staff, a second
                         # voice) name the same beat twice: first wins
@@ -525,10 +539,13 @@ def score_to_chart(xml, score_file, title_hint):
                         'left out of the band')
             continue
         tr = re.search(r'<chromatic>(-?\d+)</chromatic>', b0)
+        oc = re.search(r'<transpose>.*?<octave-change>(-?\d+)'
+                       r'</octave-change>.*?</transpose>', b0, re.S)
         stv = re.search(r'<staves>(\d+)</staves>', b0)
         cl = re.search(r'<sign>(\w+)</sign>', b0)
         inst, note = resolve_instrument(
-            mt['name'], mt['sound'], int(tr.group(1)) if tr else 0,
+            mt['name'], mt['sound'], (int(tr.group(1)) if tr else 0)
+            + 12 * (int(oc.group(1)) if oc else 0),
             int(stv.group(1)) if stv else 1,
             mt['perc'] or (cl and cl.group(1) == 'percussion'),
             cl.group(1) if cl else 'G')
@@ -565,7 +582,9 @@ def score_to_chart(xml, score_file, title_hint):
         band.append((label, inst))
     if not band:
         raise ImportTrouble("None of this score's parts is an "
-                            "instrument Copyist can print yet.")
+                            "instrument Copyist can print yet"
+                            + (": " + "; ".join(find) if find else "")
+                            + ".")
 
     # sections: at each rehearsal mark, else one section
     # the same section word written again and again ("vamp 2" over every
@@ -609,18 +628,22 @@ def score_to_chart(xml, score_file, title_hint):
     def chord_bar(i, prev):
         if i not in bar_chords:
             return (prev or 'nc'), prev
+        held = prev                     # what sounds as the bar opens
         toks = []
         for beat, sym in bar_chords[i]:
-            if toks and sym == prev:
+            if sym == prev and (toks or beat > 1.0):
                 continue                # the same chord named again
             if beat <= 1.0 and not toks:
                 toks.append(sym)
             else:
-                b = int(beat) if beat == int(beat) else f"{int(beat)}+"
-                toks.append(f"{sym}@{b}")
+                toks.append(f"{sym}@{chartc.beat_token(beat)}")
             prev = sym
+        if not toks:
+            return (prev or 'nc'), prev
         if not toks[0].split('@')[0] or '@' in toks[0]:
-            toks.insert(0, prev if prev else 'nc')
+            # the bar opens on the chord still sounding from before
+            # (it had read the bar's own first chord, written twice)
+            toks.insert(0, held if held else 'nc')
         return " ".join(toks), prev
 
     lines = [f"# Imported by Copyist from {os.path.basename(score_file)}.",
@@ -701,9 +724,10 @@ def score_to_chart(xml, score_file, title_hint):
         find.append("the score itself has bars that do not add up ("
                     + ", ".join(flaws[:4])
                     + (" and more" if len(flaws) > 4 else "")
-                    + "), a slip in the program that wrote it; the check "
-                    "will name them too, and fixing them there fixes them "
-                    "here")
+                    + "), a slip in the program that wrote it (often a "
+                    "hidden rest it left out); a short bar's missing "
+                    "beats print as rests, and fixing the score fixes "
+                    "them here")
     find.insert(0, f"{chartc.n_of(len(band), 'part')}, {chartc.n_of(len(sections), 'section')}, "
                 f"{len(body_nums)} bars"
                 + (", a pickup" if pickup_q is not None else ""))
@@ -738,6 +762,31 @@ def bodies_transposed(body):
     return bool(re.search(r'<chromatic>-?[1-9]', body))
 
 
+def drop_tab_twins(xml):
+    """Notation and tab of one line, exported as two parts with one
+    name (Guitar Pro, transcription apps): the staff is the part, the
+    tab twin goes, from the chart and from its saved source alike, or
+    the two names could never be told apart. -> (xml, names dropped)"""
+    names = {pid: re.sub(r'\s+', ' ', n).strip() for pid, n in re.findall(
+        r'<score-part id="([^"]+)"[^>]*>.*?<part-name[^>]*>([^<]*)'
+        r'</part-name>', xml, re.S)}
+    bodies = dict(re.findall(r'<part id="([^"]+)"[^>]*>(.*?)</part>',
+                             xml, re.S))
+    def tab(pid):
+        return re.search(r'<sign>\s*TAB\s*</sign>', bodies.get(pid, ''))
+    dropped = []
+    for pid, n in names.items():
+        if tab(pid) and any(q != pid and names[q] == n and not tab(q)
+                            and '<pitch>' in bodies.get(q, '')
+                            for q in names):
+            xml = re.sub(r'<score-part id="%s"[^>]*>.*?</score-part>\s*'
+                         % re.escape(pid), '', xml, flags=re.S)
+            xml = re.sub(r'<part id="%s"[^>]*>.*?</part>\s*'
+                         % re.escape(pid), '', xml, flags=re.S)
+            dropped.append(n)
+    return xml, dropped
+
+
 def import_score(path, out_dir, say):
     ext = os.path.splitext(path)[1].lower()
     xml = read_mxl(path) if ext == '.mxl' else \
@@ -746,7 +795,10 @@ def import_score(path, out_dir, say):
         raise ImportTrouble(f"{os.path.basename(path)} is XML but not a "
                             "MusicXML score.")
     hint = os.path.splitext(os.path.basename(path))[0]
+    xml, tabs = drop_tab_twins(xml)
     text, title, find = score_to_chart(xml, path, hint)
+    find += [f'"{n}" tablature left out: it is the same line as the '
+             'staff above it' for n in tabs]
     try:
         folder, chart = new_home(title, out_dir)
     except ImportTrouble:
@@ -936,9 +988,7 @@ def song_to_chart(song, source_name):
             toks = []
             for beat, sym in bar:
                 if beat and beat != 1:
-                    b = int(beat) if beat == int(beat) else \
-                        f"{int(beat)}+"
-                    toks.append(f"{sym}@{b}")
+                    toks.append(f"{sym}@{chartc.beat_token(beat)}")
                 else:
                     toks.append(sym)
             bars.append(" ".join(toks) or 'nc')

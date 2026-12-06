@@ -10184,6 +10184,89 @@ def check_lead_sheet_ballad_voicings():
 
 
 
+def check_import_sweep_fixes():
+    """2026-12-06: every MusicXML on the Studio (115 files: Sibelius,
+    Finale, MuseScore, Klangio, Copyist's own) run through import and
+    build. 24 failed; these pin what fixed them."""
+    import chartc
+    import chartimport as ci
+    print("\n== What real scores taught the importer ==")
+    check("a chord on the a of four is 4a, the e of one 1e",
+          chartc.parse_beat('4a') == 4.75 and chartc.parse_beat('1e')
+          == 1.25 and chartc.parse_beat('2.75') == 2.75)
+    check("beats write back as the chart spells them",
+          [chartc.beat_token(b) for b in (3, 3.5, 3.25, 3.75)]
+          == ['3', '3+', '3e', '3a'])
+    check("6/9 is a chord, not a bass note of 9",
+          chartc.split_chord('E6/9') == ('E', 0, '69', None)
+          and chartc.split_chord('C6/9/G')[3] == 'G'
+          and chartc.split_chord('C7/E')[3] == 'E')
+    bars = chartc.parse_bars('Bbm(maj7), C(add9) G7(b9)@3, ( F7 ) x2', 't')
+    check("parentheses on a chord are the chord's, a lone ( is a group",
+          len(bars) == 4 and bars[0][0][1][2] == 'mmaj7')
+    note = ('<note><pitch><step>G</step><octave>5</octave></pitch>'
+            '<duration>768</duration><voice>1</voice><type>half</type>'
+            '<dot/></note>')
+    filled = chartc.fill_short_bar(note, 1536, 256)
+    check("a bar the score left short gets its missing beats as rests",
+          filled.count('<rest/>') == 1 and '<duration>768</duration>'
+          '<voice>1</voice><type>half</type><dot/>' in filled.split(
+              '<rest/>')[1])
+    check("a full bar is left alone",
+          chartc.fill_short_bar(note, 768, 256) == note)
+    check("a tenor sax known by its sound name",
+          ci.resolve_instrument('tenor', 'wind.reed.saxophone.tenor',
+                                -2, 1, False, 'G')[0] == 'tenor sax')
+    check("a ninth down (octave change counted) is a tenor sax",
+          ci.resolve_instrument('tenor', '', -14, 1, False, 'G')[0]
+          == 'tenor sax')
+    two = ('<part-list><score-part id="P0"><part-name>Bass</part-name>'
+           '</score-part><score-part id="P1"><part-name>Bass</part-name>'
+           '</score-part></part-list><part id="P0"><measure number="1">'
+           '<clef><sign>F</sign></clef><note><pitch><step>C</step>'
+           '<octave>2</octave></pitch></note></measure></part>'
+           '<part id="P1"><measure number="1"><clef><sign>TAB</sign>'
+           '</clef><note><pitch><step>C</step><octave>2</octave></pitch>'
+           '</note></measure></part>')
+    xml, gone = ci.drop_tab_twins(two)
+    check("a tab staff twin of a notated part is left out",
+          gone == ['Bass'] and 'id="P1"' not in xml and 'id="P0"' in xml)
+
+    def score(credit):
+        return ('<score-partwise><identification><creator type='
+                '"arranger">' + credit + '</creator></identification>'
+                '<part-list>'
+                '<score-part id="P1"><part-name>Piano</part-name>'
+                '</score-part><score-part id="P2"><part-name>Bass'
+                '</part-name></score-part></part-list>'
+                '<part id="P1"><measure number="0" implicit="yes">'
+                '<attributes><divisions>24</divisions><time><beats>4'
+                '</beats><beat-type>4</beat-type></time></attributes>'
+                '<harmony><root><root-step>C</root-step></root><kind>'
+                'dominant</kind></harmony><note><pitch><step>C</step>'
+                '<octave>4</octave></pitch><duration>48</duration>'
+                '<type>half</type></note></measure><measure number="1">'
+                '<note><pitch><step>C</step><octave>4</octave></pitch>'
+                '<duration>96</duration><type>whole</type></note>'
+                '</measure></part><part id="P2"><measure number="0" '
+                'implicit="yes"><attributes><divisions>240</divisions>'
+                '<time><beats>4</beats><beat-type>4</beat-type></time>'
+                '<clef><sign>F</sign></clef></attributes><note><pitch>'
+                '<step>C</step><octave>2</octave></pitch><duration>480'
+                '</duration><type>half</type></note></measure><measure '
+                'number="1"><note><pitch><step>C</step><octave>2</octave>'
+                '</pitch><duration>960</duration><type>whole</type></note>'
+                '</measure></part></score-partwise>')
+    text, _t, find = ci.score_to_chart(score('Arranged by Matthew '
+                                             'Whitaker'), 'x.musicxml',
+                                       'x')
+    check("a pickup is found when parts count in different divisions",
+          'pickup' in find[0], find[0])
+    check("'Arranged by' comes off the arranger whole",
+          'arranger: Matthew Whitaker' in text,
+          [l for l in text.split('\n') if 'arranger' in l])
+
+
 def check_comping_lines_one_staff():
     """2026-12-06: the piano part printed an empty left-hand staff
     under every slash section. Book piano parts hide it: a line where
@@ -11217,6 +11300,7 @@ if __name__ == "__main__":
     check_flower_read()
     check_four_bars_a_line()
     check_comping_lines_one_staff()
+    check_import_sweep_fixes()
     check_lead_sheet_from_markers()
     check_medley_round()
     check_watch_me_ending()

@@ -234,7 +234,10 @@ Defined once, used by name — a solo form is written one time:
   or `and-of-4` — all equivalent (decided by Matthew 2026-08-30: the format
   should meet each writer's habit, not impose one). Documentation and
   shipped examples use `4+`; the read-aloud view always speaks "the and of
-  four" regardless of source spelling.
+  four" regardless of source spelling. A sixteenth push is counted the
+  way a drummer counts it: `4e` is the e of four, `4a` the a of four
+  (`4.25` and `4.75` too), and the read-aloud says it that way. An
+  imported score's chords keep their sixteenths.
 - **`nc`** is no chord. A bar that continues the previous chord restates it;
   the printer suppresses repeated symbols the way an engraver would, so the
   source stays explicit and the page stays clean.
