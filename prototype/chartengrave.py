@@ -1260,6 +1260,27 @@ INK_GAP = 0.65 * SP     # air an engraver leaves between one onset's
                         # ink and the next, beyond the rhythm's share
 
 
+def spaced_needs(meas):
+    """ink_needs with the chord names in: a change needs its name's
+    room before the next onset, wherever that falls, so the eighth that
+    holds a push grows rather than the whole bar (the even-time model
+    this replaces widened a bar eight-fold to fit a name on the and of
+    four). The last change needs only what does not hang over the
+    barline or shift back into its beat."""
+    needs = dict(ink_needs(meas))
+    ch = sorted(meas['chords'])
+    total = max(meas.get('len') or 0, 1)
+    for i, (pos, sym) in enumerate(ch):
+        if pos >= total:
+            continue
+        room = chord_room(sym) - INK_GAP
+        if i + 1 == len(ch):
+            room -= 3 * SP + meas.get('_spill', 0.0)
+        l, r = needs.get(pos, (0.0, 0.0))
+        needs[pos] = (l, max(r, room))
+    return needs
+
+
 def ink_needs(meas):
     """pos -> (left, right): how far each onset's ink actually reaches
     either side of its center — accidental columns, offset seconds,
@@ -1434,12 +1455,49 @@ def header_width(meas):
     return w
 
 
+_MEASURER = []
+
+
+def chord_room(sym):
+    """A change's printed width plus the air before the next one,
+    measured in the face it prints in. The flat 6.2 points a letter it
+    replaces ran a third wide on every name ("Gbmaj7#11" 64 points for
+    49 of ink), and four bars of changes never fit a line."""
+    if sym not in _CHORD_ROOM:
+        try:
+            if not _MEASURER:
+                _MEASURER.append(Pdf(music=music_font(),
+                                     faces=text_faces(None)))
+            _CHORD_ROOM[sym] = draw_chord_symbol(
+                _MEASURER[0], 0, 0, sym, measure=True) + 1.4 * SP
+        except Exception:
+            _CHORD_ROOM[sym] = 6.2 * len(sym) + 8
+    return _CHORD_ROOM[sym]
+
+
+_CHORD_ROOM = {}
+
+
 def measure_width(meas):
+    """The width a bar is comfortable at."""
+    return _bar_widths(meas)[0]
+
+
+def measure_floor(meas):
+    """The least a bar can take before its ink collides: the notes'
+    own ink, the chord names, the header. The line planner fits four
+    bars by these and then shares the line out by the comfortable
+    widths, so a bar is squeezed only as far as it can bear."""
+    return _bar_widths(meas)[1]
+
+
+def _bar_widths(meas):
     w = 3.2 * SP
     if meas['multi']:
-        return max(16 * SP, header_width(meas) + 2 * SP)
+        v = max(16 * SP, header_width(meas) + 2 * SP)
+        return v, v
     if meas.get('simile'):
-        return 9 * SP
+        return 9 * SP, 9 * SP
     if 'clef' in meas['show']:
         w += 7 * SP
     if 'key' in meas['show']:
@@ -1465,10 +1523,15 @@ def measure_width(meas):
             + (1.6 * SP if any(x.alter and not x.rest
                                for x in notes) else 0))
     # the optical floor: every onset's ink plus the gap, end to end
-    opt = sum(l + r + INK_GAP for l, r in ink_needs(meas).values())
+    opt = sum(l + r + INK_GAP for l, r in spaced_needs(meas).values())
     # chord symbols need their letters' room too — two changes in an
     # empty bar must not print on top of each other
-    cw = sum(6.2 * len(s) + 8 for _, s in meas['chords'])
+    cw = sum(chord_room(s) for _, s in meas['chords'])
+    # a push that may hang over the barline (the line planner allows it
+    # when the next bar on the same line starts without a change of its
+    # own) needs only what does not hang over
+    spill = meas.get('_spill', 0.0)
+    cw = max(cw - spill, 0.0)
     # and each change must fit before the next one's beat, or the names
     # shove each other right and sit off the beats they belong to (A
     # Flower's "Ab7b9b13 Db13sus@3 Db/F@4" put Db/F most of a beat late):
@@ -1479,22 +1542,166 @@ def measure_width(meas):
     for i, (pos, sym) in enumerate(ch):
         nxt = ch[i + 1][0] if i + 1 < len(ch) else total
         frac = max((nxt - pos) / total, 0.125)
-        need = 6.2 * len(sym) + 8
+        need = chord_room(sym)
         if i + 1 == len(ch):
             # the bar's last change may sit up to 3 spaces left of its
             # beat (draw_measure does exactly that for a push), so it
             # needs only the rest of its name: a push on the and of four
             # had widened its bar to a third of the line, every bar
             # (2026-12-02, a swing chart full of pushes ran 77 pages)
-            need = max(need - 3 * SP, 0.0)
+            need = max(need - 3 * SP - spill, 0.0)
         beat_room = max(beat_room, need / frac)
     if len(ch) > 1:
         beat_room += 3.6 * SP
     else:
         beat_room = 0.0
-    return max(w + max(per.values(), default=0), w + opt + 2 * SP,
-               w + cw, w + beat_room, 12 * SP,
-               header_width(meas) + 2 * SP)
+    floor = max(w + opt + 2 * SP, w + cw, 8 * SP,
+                header_width(meas) + 2 * SP)
+    return max(floor, w + max(per.values(), default=0), 12 * SP), floor
+
+
+# ------------------------------------------------------------ the lines
+#
+# Four bars a line, the way the books are laid out. Measured 2026-12-06
+# on the books Matthew pointed at: Charlie Rosen's P5 rhythm-section
+# parts print 1,328 of their ~2,000 lines at exactly four bars, David
+# Sneider's Uplift parts 178 of ~390, Matthew's own Sibelius lead sheets
+# nearly every line; the runner-up everywhere is two (dense writing),
+# never three. Every rehearsal letter starts a line; a section's odd
+# bars end it on a short line of their own rather than spilling into
+# the next section. The greedy fill this replaces printed What The
+# Elder's Said at two and three bars a line, sections starting
+# mid-line, 18 pages of piano.
+
+LINE_BARS = 4
+# a floor keeps about five spaces of air at each bar's edges; a full
+# line of four can give a tenth of its room back from that air (the
+# bar's own spacing squeezes it in), which is what kept the walking
+# bass of What The Elder's Said at two bars a line by two points
+LINE_GIVE = 1.1
+_SECTION_BARS = ('light-light', 'light-heavy', 'heavy-light',
+                 'heavy-heavy')
+
+
+def starts_phrase(prev, meas):
+    """Does this bar begin a new line of thought: a section letter, a
+    double bar or repeat, an ending, a key or time change, a sign."""
+    if prev is None:
+        return True
+    if meas['rehearsal'] or meas.get('signs'):
+        return True
+    pr = prev.get('right') or {}
+    if pr.get('style') in _SECTION_BARS or pr.get('repeat') == 'backward':
+        return True
+    lf = meas.get('left') or {}
+    if lf.get('repeat') == 'forward' or lf.get('style') in _SECTION_BARS:
+        return True
+    if any(t == 'start' for _n, t, _l in meas.get('ending') or ()):
+        return True
+    if 'key' in meas['show'] or 'time' in meas['show']:
+        return True
+    return False
+
+
+def _set_spill(bars):
+    """A pushed change at the end of a bar may hang over the barline
+    into the next bar when that bar, on the same line, has no change on
+    its downbeat: how a printed chart writes the and-of-four push. Never
+    at a line's end, where it would run off the staff."""
+    for a, b in zip(bars, bars[1:]):
+        room = 0.0
+        if a['chords'] and not b['multi'] and not b.get('ending') \
+                and not b['rehearsal']:
+            firsts = [pos for pos, _ in b['chords']]
+            total = max(b.get('len') or 0, 1)
+            lead = min(firsts) / total if firsts else 1.0
+            if lead > 0:
+                room = min(6 * SP, lead * 20 * SP)
+        a['_spill'] = room
+    if bars:
+        bars[-1]['_spill'] = 0.0
+
+
+def plan_lines(seq, avail, floor_of=None, rows=None, per_line=LINE_BARS):
+    """Bars -> lines (lists of indexes into seq), four a line counted
+    from each section start. A group that cannot fit even squeezed to
+    its floors halves (two and two, never three and one); a section's
+    single odd bar joins its last line when the five still fit."""
+    floor_of = floor_of or (lambda i: measure_floor(seq[i]))
+    rows = rows or [seq]
+
+    def spill(idx):
+        for row in rows:
+            _set_spill([row[i] for i in idx])
+
+    def fits(idx):
+        spill(idx)
+        return sum(floor_of(i) for i in idx) <= avail * LINE_GIVE
+
+    def split(idx):
+        if len(idx) == 1 or fits(idx):
+            return [idx]
+        half = (len(idx) + 1) // 2
+        return split(idx[:half]) + split(idx[half:])
+
+    phrases = []
+    for i, m in enumerate(seq):
+        if starts_phrase(seq[i - 1] if i else None, m) or not phrases:
+            phrases.append([])
+        phrases[-1].append(i)
+    # a lone opening bar before the first letter (a pickup, the count,
+    # a drum fill) rides on the intro's first line, as David Sneider's
+    # Felt Like It and Better Days print it
+    if len(phrases) > 1 and len(phrases[0]) == 1 \
+            and not seq[phrases[0][0]]['rehearsal'] \
+            and fits(phrases[0] + phrases[1][:per_line]):
+        phrases[1:2] = [phrases[0] + phrases[1][:per_line],
+                        phrases[1][per_line:]]
+        phrases = [ph for ph in phrases[1:] if ph]
+        lead = phrases[0]
+    else:
+        lead = None
+    lines = []
+    for ph in phrases:
+        if ph is lead:
+            lines.append(ph)
+            continue
+        chunks = [ph[k:k + per_line] for k in range(0, len(ph), per_line)]
+        if len(chunks) > 1 and len(chunks[-1]) == 1 \
+                and fits(chunks[-2] + chunks[-1]):
+            chunks[-2:] = [chunks[-2] + chunks[-1]]
+        for c in chunks:
+            lines.extend(split(c))
+    for ln in lines:
+        spill(ln)
+    return lines
+
+
+def share_line(naturals, floors, room):
+    """Share a line's room among its bars: by their comfortable widths
+    when those fit, otherwise squeezed in proportion, but no bar below
+    its floor."""
+    tot = sum(naturals)
+    if tot <= room or not naturals:
+        k = room / tot if tot else 1.0
+        return [n * k for n in naturals]
+    fixed = set()
+    while True:
+        free = [i for i in range(len(naturals)) if i not in fixed]
+        left = room - sum(floors[i] for i in fixed)
+        nat = sum(naturals[i] for i in free)
+        if not free or nat <= 0:
+            break
+        k = left / nat
+        newly = {i for i in free if naturals[i] * k < floors[i]}
+        if not newly:
+            return [floors[i] if i in fixed else naturals[i] * k
+                    for i in range(len(naturals))]
+        fixed |= newly
+    # the floors themselves overrun (by at most LINE_GIVE): squeeze
+    # them evenly, the bar's own spacing absorbs it
+    k = room / sum(floors) if sum(floors) else 1.0
+    return [f * min(k, 1.0) for f in floors]
 
 
 def engrave(xml_path, pdf_path, look=None):
@@ -1531,19 +1738,15 @@ def engrave(xml_path, pdf_path, look=None):
             skip = meas['multi'] - 1
         seq.append(meas)
 
-    avail = PAGE_W - 2 * MARGIN
+    # the system head (clef and key) comes off every line's room
+    head = 6.5 * SP + abs(seq[0]['state']['fifths'] if seq else 0) \
+        * 2 * SP + 2 * SP
+    avail = PAGE_W - 2 * MARGIN - head
     carry = {}
     wedge_run = {}
-    systems, cur, cur_w = [], [], 0.0
-    for meas in seq:
-        w = measure_width(meas)
-        if cur and cur_w + w > avail:
-            systems.append(cur)
-            cur, cur_w = [], 0.0
-        cur.append((meas, w))
-        cur_w += w
-    if cur:
-        systems.append(cur)
+    systems = [[(seq[i], measure_width(seq[i])) for i in ln]
+               for ln in plan_lines(seq, avail,
+                                    lambda i: measure_floor(seq[i]))]
 
     low = title_block(pdf, xml, PAGE_W, PAGE_H, MARGIN)
     y = under_credits(top_y, low)
@@ -1588,19 +1791,21 @@ def engrave(xml_path, pdf_path, look=None):
                                   state['clefs'].get(st, 'G'),
                                   system[0][0]))
         x = xk
-        stretch = (PAGE_W - MARGIN - x) / sum(w for _, w in system)
+        room = PAGE_W - MARGIN - x
         if si == len(systems) - 1:
-            stretch = min(stretch, 1.15)   # the last system never gapes
+            # the last system never gapes
+            room = min(room, 1.15 * sum(w for _, w in system))
+        ws = share_line([w for _, w in system],
+                        [measure_floor(m) for m, _ in system], room)
         # the staff ends at the last barline: on a short last system the
         # lines had run on, empty, to the margin
-        end_x = min(PAGE_W - MARGIN,
-                    x + sum(w for _, w in system) * stretch)
+        end_x = min(PAGE_W - MARGIN, x + sum(ws))
         for stop in tops:
             for i in range(5):
                 pdf.line(MARGIN, stop - i * SP, end_x, stop - i * SP,
                          w=0.7)
-        for mi, (meas, w) in enumerate(system):
-            x = draw_measure(pdf, meas, x, tops, w * stretch,
+        for mi, ((meas, _w), w) in enumerate(zip(system, ws)):
+            x = draw_measure(pdf, meas, x, tops, w,
                              first_in_system=(mi == 0), carry=carry,
                              wedge_run=wedge_run)
         drain_ties(pdf, carry, PAGE_W - MARGIN - 0.5 * SP)
@@ -1768,15 +1973,14 @@ def engrave_score(xml, pids, names, pdf_path, look=None):
     carries = [dict() for _ in parts]
     wedge_runs = [dict() for _ in parts]
     avail = W - 2 * M - lead_guess
-    systems, cur, cur_w = [], [], 0.0
-    for j in range(nmeas):
-        if cur and cur_w + widths[j] > avail:
-            systems.append(cur)
-            cur, cur_w = [], 0.0
-        cur.append(j)
-        cur_w += widths[j]
-    if cur:
-        systems.append(cur)
+    rows = [ms for _, ms, _ in parts]
+    # a conductor's score runs eight bars a system, two of the parts'
+    # lines, as Charlie Rosen's full scores do
+    systems = plan_lines(rows[0], avail,
+                         lambda j: max(measure_floor(r[j]) for r in rows),
+                         rows=rows, per_line=2 * LINE_BARS)
+    widths = [max(measure_width(r[j]) for r in rows) for j in range(nmeas)]
+    floors = [max(measure_floor(r[j]) for r in rows) for j in range(nmeas)]
 
     for si, cols in enumerate(systems):
         # a staff whose changes climb over a high note gets that much
@@ -1825,10 +2029,13 @@ def engrave_score(xml, pids, names, pdf_path, look=None):
                               measures[cols[0]])
                 lead = max(lead, xk - x0)
         x = x0 + lead
-        stretch = (W - M - x) / sum(widths[j] for j in cols)
+        room = W - M - x
         if si == len(systems) - 1:
-            stretch = min(stretch, 1.15)
-        end_x = min(W - M, x + sum(widths[j] for j in cols) * stretch)
+            room = min(room, 1.15 * sum(widths[j] for j in cols))
+        shares = dict(zip(cols, share_line([widths[j] for j in cols],
+                                           [floors[j] for j in cols],
+                                           room)))
+        end_x = min(W - M, x + sum(shares.values()))
         for tops in part_tops:
             for stop in tops:
                 for i in range(5):
@@ -1836,7 +2043,7 @@ def engrave_score(xml, pids, names, pdf_path, look=None):
                              w=0.7)
         col_xs = []
         for mi, j in enumerate(cols):
-            w = widths[j] * stretch
+            w = shares[j]
             col_xs.append(x)
             for pi, ((pname, measures, staves), tops) in enumerate(
                     zip(parts, part_tops)):
@@ -2350,7 +2557,7 @@ def draw_measure(pdf, meas, x0, tops, width, first_in_system=False,
         pdf.text((x + x0 + width) / 2, top + 1.2 * SP,
                  str(meas['multi']), size=12, font='HB', center=True)
         draw_barline(pdf, meas, x0, tops, width)
-        draw_measure_number(pdf, meas, x0, top)
+        draw_measure_number(pdf, meas, x0, top, first_in_system)
         return x0 + width
 
     span = max(x0 + width - x - 2.2 * SP, 4 * SP)
@@ -2358,7 +2565,7 @@ def draw_measure(pdf, meas, x0, tops, width, first_in_system=False,
 
     # optical spacing: onsets take their rhythm's share of the bar,
     # but never sit closer than their ink allows
-    needs = ink_needs(meas)
+    needs = spaced_needs(meas)
     pts = sorted(needs)
     x_lo = x + 1.2 * SP
     x_hi = x_lo + span - 2.4 * SP
@@ -2406,11 +2613,12 @@ def draw_measure(pdf, meas, x0, tops, width, first_in_system=False,
         cxs = xat(pos)
         if last_cx is not None:      # two changes never print on top
             cxs = max(cxs, last_cx + 7)
-        # a push on the and of four keeps inside its bar: run past the
-        # barline and it lands on the next bar's number
+        # a push on the and of four keeps inside its bar, unless the
+        # line planner gave it room to hang over (the next bar on the
+        # line starts without a change of its own)
         wide = draw_chord_symbol(pdf, 0, 0, sym, measure=True)
-        if cxs + wide > bar_end:
-            cxs = max(bar_end - wide,
+        if cxs + wide > bar_end + meas.get('_spill', 0.0):
+            cxs = max(bar_end + meas.get('_spill', 0.0) - wide,
                       (last_cx + 4) if last_cx is not None else x0,
                       cxs - 3 * SP)
         last_cx = draw_chord_symbol(pdf, cxs, chord_y, sym)
@@ -2502,7 +2710,7 @@ def draw_measure(pdf, meas, x0, tops, width, first_in_system=False,
         _dynamics([])
         draw_barline(pdf, meas, x0, tops, width)
         draw_ending(pdf, meas, x0, top, width)
-        draw_measure_number(pdf, meas, x0, top)
+        draw_measure_number(pdf, meas, x0, top, first_in_system)
         return x0 + width
 
     beat_len = beam_groups(state['time'], div)
@@ -2549,7 +2757,7 @@ def draw_measure(pdf, meas, x0, tops, width, first_in_system=False,
     _dynamics(tup_lows)
     draw_barline(pdf, meas, x0, tops, width)
     draw_ending(pdf, meas, x0, top, width)
-    draw_measure_number(pdf, meas, x0, top)
+    draw_measure_number(pdf, meas, x0, top, first_in_system)
     return x0 + width
 
 
@@ -3217,9 +3425,14 @@ def _dot(pdf, x, y):
             fill=True)
 
 
-def draw_measure_number(pdf, meas, x0, top):
+def draw_measure_number(pdf, meas, x0, top, first_in_system=False):
     if meas.get('_score'):
         return      # the score boxes its numbers once, under the system
+    # a part numbers the first bar of each line, as both books do: at
+    # four bars a line the count never needs more, and a pushed chord
+    # name hanging over a barline has nothing to land on
+    if not first_in_system:
+        return
     if meas['num'].isdigit() and meas['num'] not in ('0', '1') \
             and not meas['rehearsal']:
         pdf.text(x0 + 1, top + 0.9 * SP, meas['num'], size=6.5, font='HO')

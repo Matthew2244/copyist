@@ -10183,6 +10183,91 @@ def check_lead_sheet_ballad_voicings():
               any("kept the ballad - bass.MID" in f for f in find2), find2)
 
 
+
+def check_four_bars_a_line():
+    """2026-12-06, the What The Elder's Said parts came back needing
+    formatting: four bars a line, as Charlie Rosen's and David
+    Sneider's books are laid out, every letter at a line start."""
+    import chartengrave as ce
+    print("\n== Four bars a line, the way the books are laid out ==")
+
+    def bar(num, chords=(), reh=None, dense=False):
+        ev = []
+        if dense:
+            for k in range(16):
+                n = ce._parse_note(
+                    '<note><pitch><step>C</step><alter>1</alter>'
+                    '<octave>5</octave></pitch><duration>6</duration>'
+                    '<type>16th</type><accidental>sharp</accidental>'
+                    '</note>')
+                n.show_acc = 1
+                ev.append((k * 6, [n], 1, 1))
+        return {'num': str(num), 'multi': 0, 'show': {}, 'events': ev,
+                'chords': list(chords), 'state': {'div': 24, 'fifths': 0},
+                'len': 96, 'rehearsal': reh, 'metronome': None,
+                'texts': [], 'signs': (), 'left': None, 'right': None,
+                'ending': []}
+
+    avail = ce.PAGE_W - 2 * ce.MARGIN - 9 * ce.SP
+    seq = [bar(i + 1, [(0, 'F13')], 'INTRO' if i == 0 else None)
+           for i in range(14)]
+    seq += [bar(15 + i, [(0, 'Bb7')], 'A' if i == 0 else None)
+            for i in range(8)]
+    lines = ce.plan_lines(seq, avail)
+    check("a 14-bar intro then an 8-bar A: 4, 4, 4, 2, then 4, 4",
+          [len(l) for l in lines] == [4, 4, 4, 2, 4, 4],
+          [len(l) for l in lines])
+    check("the A letter starts its own line",
+          any(seq[l[0]]['rehearsal'] == 'A' for l in lines))
+
+    seq = [bar(0, [])] + [bar(i + 1, [(0, 'F7')], 'INTRO' if not i else None)
+                          for i in range(8)]
+    check("a lone pickup bar rides on the intro's first line",
+          [len(l) for l in ce.plan_lines(seq, avail)] == [5, 4],
+          [len(l) for l in ce.plan_lines(seq, avail)])
+    seq = [bar(i + 1, [(0, 'C')]) for i in range(5)]
+    check("a section's single odd bar joins its last line when it fits",
+          [len(l) for l in ce.plan_lines(seq, avail)] == [5])
+
+    seq = [bar(i + 1, [(0, 'C')], dense=True) for i in range(4)]
+    got = [len(l) for l in ce.plan_lines(seq, avail)]
+    check("dense bars halve to two and two, never three and one",
+          all(n in (1, 2) for n in got) and 3 not in got, got)
+
+    a = bar(1, [(0, 'C'), (84, 'Ab13sus')])
+    b = bar(2, [(24, 'G7')])
+    ce.plan_lines([a, b], avail)
+    check("a push may hang over the barline into a bar that starts "
+          "without a change", a.get('_spill', 0) > 0 and b['_spill'] == 0,
+          (a.get('_spill'), b.get('_spill')))
+    a = bar(1, [(0, 'C'), (84, 'Ab13sus')])
+    b = bar(2, [(0, 'G7')])
+    ce.plan_lines([a, b], avail)
+    check("never into a bar with its own change on the downbeat",
+          a['_spill'] == 0)
+
+    class Pen:
+        said = []
+
+        def text(self, *a, **k):
+            Pen.said.append(a[2])
+    ce.draw_measure_number(Pen(), bar(6), 0, 0, first_in_system=False)
+    ce.draw_measure_number(Pen(), bar(9), 0, 0, first_in_system=True)
+    check("a part numbers only the first bar of each line",
+          Pen.said == ['9'], Pen.said)
+    import chartc
+    check("an upright bass part says so: bass (upright); a bare bass "
+          "stays plain",
+          chartc.part_kind('double bass') == 'upright'
+          and chartc.part_kind('upright bass') == 'upright'
+          and chartc.part_kind('bass') == ''
+          and chartc.part_kind('four-string bass') == '4-string',
+          [chartc.part_kind(x) for x in ('double bass', 'bass')])
+    check("shared room never puts a bar under its floor",
+          all(w >= f - 1e-6 for w, f in zip(
+              ce.share_line([200, 100, 100, 100], [150, 40, 40, 40], 300),
+              [150, 40, 40, 40])))
+
 def check_flower_read():
     """2026-11-06, his A Flower read: chord names stay over their beats
     when a bar carries three changes, and a band line can name a
@@ -10196,10 +10281,18 @@ def check_flower_read():
     one = chartengrave.measure_width(dict(m, chords=[(0, 'Ab7b9b13')]))
     three = chartengrave.measure_width(dict(
         m, chords=[(0, 'Ab7b9b13'), (48, 'Db13sus'), (72, 'Db/F')]))
-    # Db13sus has a quarter of the bar to print in before Db/F's beat
+    # Db13sus gets its name's room before Db/F's onset: the spacing
+    # grows that quarter, not the whole bar (2026-12-06, four bars a
+    # line: the even-time rule had widened a bar eight-fold for a push)
+    m3 = dict(m, chords=[(0, 'Ab7b9b13'), (48, 'Db13sus'), (72, 'Db/F')])
+    need = chartengrave.spaced_needs(m3)
+    room = need[48][1] + need[72][0] + chartengrave.INK_GAP
     check("a bar of three changes grows so each name ends before the next "
-          "beat", three >= 4 * (6.2 * 7 + 8) and three > one,
-          (one, three))
+          "beat", three > one
+          and room >= chartengrave.chord_room('Db13sus')
+          - chartengrave.SP and three >= sum(
+              chartengrave.chord_room(s_) for _, s_ in m3['chords']),
+          (one, three, room))
     check("a band line names a hyphenated instrument",
           chartc.canonical_instrument("five-string bass")
           == "five-string bass")
@@ -11079,6 +11172,7 @@ if __name__ == "__main__":
     check_cues_and_cuts()
     check_streamline()
     check_flower_read()
+    check_four_bars_a_line()
     check_lead_sheet_from_markers()
     check_medley_round()
     check_watch_me_ending()

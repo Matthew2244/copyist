@@ -195,6 +195,9 @@ transposition and range. No `=` means the label is the instrument.
   `four-string bass`, `five-string bass`, `six-string bass`,
   `seven-string guitar`, `baritone guitar`, `acoustic guitar` (with
   `4-string`, `7 string`, `nylon`, `classical` and the like as aliases).
+  `bass = upright bass` (or `double bass`, `acoustic bass`) prints
+  "bass (upright)"; a bare `bass` stays plain "bass" whichever the
+  feel picks for the listen.
   Each brings its own range: a five-string's low B, a seven-string's,
   a baritone's lower top. A demo track named after a preset that says it
   ("Modo Bass 5-String", "Ample 7-String Gtr") is read the same way.

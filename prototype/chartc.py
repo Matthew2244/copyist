@@ -68,6 +68,24 @@ def string_kind(inst):
             'acoustic guitar': 'acoustic'}.get(inst, '')
 
 
+UPRIGHT_WORDS = ('upright bass', 'double bass', 'acoustic bass',
+                 'string bass', 'contrabass', 'upright')
+
+
+def part_kind(written):
+    """What the part says about its instrument, from the band line as
+    written: string_kind's words, and 'upright' when the line names an
+    upright. A bare 'bass' resolves to the same instrument as 'double
+    bass' and stays plain 'bass'; only a line that says upright, double
+    or acoustic bass prints it (2026-12-04: a bassist on upright had to
+    ask whether the part was for four-string electric)."""
+    w = ' '.join((written or '').lower().replace('-', ' ').split())
+    w = w.split(',')[0].strip()
+    if w in UPRIGHT_WORDS:
+        return 'upright'
+    return string_kind(canonical_instrument(written))
+
+
 HORNS = {
     # woodwinds
     'piccolo':           _inst(-12, (73, 108), 'G', 0, (74, 103)),
@@ -1700,6 +1718,7 @@ def parse_chart(path):
             if b['label'] in chart['_bare_bass'] and \
                     b['instrument'].lower() == 'bass':
                 b['instrument'] = which
+                b['_by_feel'] = True   # the page still just says bass
         chart['_bass_said'] = which
     return chart
 
@@ -7521,11 +7540,13 @@ def _compile_rest(chart, band, groups, labels, plans, total,
         L.append('  <part-list>\n')
         for i, l in enumerate(part_labels, 1):
             name = src_of.get(l, l)
-            inst = canonical_instrument(next(
-                x for x in band if x['label'] == l)['instrument'])
+            b_ = next(x for x in band if x['label'] == l)
+            written = 'bass' if b_.get('_by_feel') else b_['instrument']
+            inst = canonical_instrument(written)
             # the part says which bass or guitar it needs: "bass
-            # (4-string)", "guitar (7-string)" (his ask, 2026-11-06)
-            kind = string_kind(inst)
+            # (4-string)", "guitar (7-string)" (his ask, 2026-11-06),
+            # "bass (upright)"
+            kind = part_kind(written)
             if kind and kind.split('-')[0] not in name.lower():
                 name = f"{name} ({kind})"
             sound = SOUNDS.get(inst)

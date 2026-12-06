@@ -1672,7 +1672,15 @@ workflow that works:
    DAW's bar numbers, at concert pitch, with every mark named.
 3. Change the chart text. Run the command again.
 
-The pages come out engraved like a pro part. Every section closes
+The pages come out engraved like a pro part. Parts run four bars a
+line, the way Charlie Rosen's and David Sneider's books are laid out,
+counted from each section's start: every rehearsal letter begins a
+line, a section's odd bars end it on a short line of their own, and a
+pickup bar rides on the intro's first line. Bars dense enough that
+four can't fit print two a line, never three. The bar number prints
+at the start of each line, and a chord pushed on the and of four hangs
+over the barline into the next bar, the way a printed chart writes
+it. The conductor score runs eight bars a system. Every section closes
 with a double bar, the last bar gets the final bar, and in the parts a
 stretch of waiting prints as one bar carrying its count: sixteen bars
 of rest is one measure with a 16 over it, never sixteen empty bars. A
