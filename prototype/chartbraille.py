@@ -211,7 +211,11 @@ def expression(text):
     """A word-sign expression (22.3): lowercase, uncontracted; a longer
     expression (one with spaces) between a pair of word signs."""
     body = literary(text.strip(), caps=False, music=True)
-    if ' ' in body:
+    # one word of letters ends where the music starts again; a "word"
+    # with digits or signs in it ("B:---1---5") does not, since a
+    # number's cells are the eighth notes' cells: it is closed like a
+    # longer expression, so a reader knows where it stops
+    if ' ' in body or re.search(r"[^A-Za-z.'’\-]", text.strip()):
         return WORD + body + WORD
     return WORD + body
 
@@ -224,7 +228,7 @@ def _join_expr(exprs, first):
     only a space between them (22.3.8)."""
     out = ''
     for e in exprs:
-        if ' ' in e:
+        if ' ' in e or (len(e) > 2 and e.endswith(WORD)):
             if not out and not first:
                 out += HYPHEN + ' '
             elif out and not out.endswith(' '):

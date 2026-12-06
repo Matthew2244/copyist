@@ -865,8 +865,12 @@ def melody_notes(notes):
         q, m = notes[i]
         tk = q * 24
         if tk.denominator != 1 or int(tk) % 6:
-            grp = notes[i:i + 3]
-            if (len(grp) == 3 and pos.denominator == 1
+            # eighth triplets fill a beat in three; sixteenth triplets
+            # need two groups, six notes, to fill one (a lone group of
+            # three is half a beat, which no chart writes)
+            size = 6 if q == Fraction(1, 6) else 3
+            grp = notes[i:i + size]
+            if (len(grp) == size and pos.denominator == 1
                     and all(g[0] == grp[0][0] for g in grp)
                     and grp[0][0] in (Fraction(1, 3), Fraction(1, 6))):
                 letter = 'e' if grp[0][0] == Fraction(1, 3) else 's'
@@ -874,7 +878,7 @@ def melody_notes(notes):
                           else f"rest {letter}") for g in grp]
                 out.append("triplet( " + ", ".join(items) + " )")
                 pos += sum(g[0] for g in grp)
-                i += 3
+                i += size
                 continue
             return None
         d = ticks_to_notes(int(tk))
@@ -957,9 +961,22 @@ def song_to_chart(song, source_name):
         pick = mel.get('pickup_quarters')
         if figtxt and not pick:
             lines += [f"figure melody, {nbars} bars:", "  notes: " + figtxt]
-            if mel.get('lyrics'):
-                lines.append("  lyrics: " + re.sub(r'\s+', ' ',
-                                                   mel['lyrics']).strip())
+            words_ = re.sub(r'\s+', ' ', mel.get('lyrics') or '').strip()
+            if words_:
+                import chartdemo
+                ph, _a = chartdemo.parse_lyrics(words_)
+                sung = sum(1 for q, m in mel['notes'] if m is not None)
+                if sum(len(p_) for p_ in ph) == sung:
+                    lines.append("  lyrics: " + words_)
+                else:
+                    # verses typed under a repeat, or words that skip
+                    # notes: they would sing against the wrong notes
+                    find.append(
+                        f"the words give {sum(len(p_) for p_ in ph)} "
+                        f"syllables for {sung} sung notes (a second "
+                        "verse under a repeat reads this way), so the "
+                        "melody came in without them; add them at the "
+                        "editing desk")
             lines.append("")
         else:
             find.append("the melody has a rhythm the notes: line cannot "

@@ -1498,7 +1498,12 @@ text in it, and Pages all read. Copyist works out what the words are:
   too.
 - **ABC notation**: the melody itself, as a written figure, with the
   chords in their places. Grace notes and ornaments ABC decorates with
-  are left out, and the findings say so.
+  are left out, and the findings say so. A bar typed a beat short is
+  filled out with a rest; a tune typed two bars to each barline is
+  split; a bar typed too long keeps the form and leaves the melody out
+  until it's fixed; the findings name the bars every time. Words that
+  don't match the sung notes (a second verse under a repeat) stay out,
+  and the melody comes in without them.
 - **An iReal Pro link** (from a web page, a message, a document): the
   whole form, bar by bar, repeats and endings written out.
 - **Just the words**: stanzas become sections waiting for a tune, a

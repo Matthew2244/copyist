@@ -10267,6 +10267,120 @@ def check_import_sweep_fixes():
           [l for l in text.split('\n') if 'arranger' in l])
 
 
+def check_public_text_sweep_fixes():
+    """2026-12-06: 2,208 iReal Pro songs, 480 tunes from The Session
+    (every dance type) and ChordPro's own 127 examples, imported and
+    built. What they taught."""
+    import io
+    import os
+    import tempfile
+    from contextlib import redirect_stdout
+    import textformats
+    import chartimport
+    import chartbraille
+    import chartbrailleread  # noqa: F401
+    import chartc
+    print("\n== What public songbooks taught the text import ==")
+
+    abc = ("X:1\nT:t\nM:3/4\nL:1/8\nK:Am\nM:6/4\n"
+           "e2 fe d2 B2 ee d2|e2 fe d2 cd B4|\n")
+    song = textformats.parse_song(abc, "t")
+    check("an M: under the header, before any note, is the tune's meter",
+          tuple(song["meter"]) == (6, 4) and song["melody"], song["meter"])
+    song = textformats.parse_song(
+        "X:1\nT:t\nM:3/4\nL:1/8\nK:G\n|:B2 B2 g>e|c>e d>c B2|B4:|\n",
+        "t")
+    check("a bar typed short is filled with a rest, and said",
+          song["melody"] and any("came up short" in f
+                                 for f in song["findings"]),
+          song["findings"])
+    song = textformats.parse_song(
+        'X:1\nT:t\nM:4/4\nL:1/8\nK:A\n|:"A"A2Bc e3d "E"c2d2 B3B|'
+        '"A"A2Bc e3d "E7"c2d2 B4:|\n', "t")
+    check("two bars typed to each barline are split, chords with them",
+          [b for s_ in song["sections"] for b in s_["bars"]][:4]
+          == [[(None, "A")], [(None, "E")], [(None, "A")],
+              [(None, "E7")]], song["sections"])
+    song = textformats.parse_song(
+        "X:1\nT:t\nM:3/4\nL:1/8\nK:G\nB2 B2 g>e|c>e d>c B2 G|B6|\n",
+        "t")
+    check("a bar typed long keeps the form, drops the melody, and says",
+          song["melody"] is None and any("bar 2" in f
+                                         for f in song["findings"]),
+          song["findings"])
+    from fractions import Fraction as F
+    six = [(F(1, 6), 72 + k) for k in range(6)] + [(F(3), 72)]
+    check("sixteenth triplets in pairs fill a beat, as one group of six",
+          (chartimport.melody_notes(six) or "").startswith("triplet( C5 s")
+          and chartimport.melody_notes(
+              [(F(1, 6), 72)] * 3 + [(F(7, 2), 72)]) is None)
+
+    sheet = ("Am      Dm\nWords go here\n\n"
+             "B-----1----/10---12---6---5---\n"
+             "Am7     x02010\nD/F#    2x023x\n")
+    song = textformats.parse_song(sheet, "s")
+    bars = [b for s_ in song["sections"] for b in s_["bars"]]
+    check("a fingering table is not a 2,010-times repeat, tab not chords",
+          len(bars) == 2, len(bars))
+    check("tab with a note after its last barline is still tab",
+          textformats.is_tab_line("e|----------------| do not use e")
+          and not textformats.is_tab_line("E   A   B7"))
+    song = textformats.parse_song(
+        "{t: x}\n{start_of_verse label=\"<img src='a.jpg'/>\"}\n"
+        "[G]words one\n{end_of_verse}\n"
+        "{start_of_verse label=\"Verse 2\"}\n[C]more\n{end_of_verse}\n",
+        "x")
+    check("a ChordPro label is its text, never its picture markup",
+          [x["name"] for x in song["sections"]] == ["Verse 1", "Verse 2"],
+          [x["name"] for x in song["sections"]])
+
+    e = chartbraille.expression("B:---1---5")
+    check("braille words with digits are closed by a second word sign",
+          e.startswith(chartbraille.WORD) and e.endswith(chartbraille.WORD)
+          and chartbraille.expression("rit.") == chartbraille.WORD
+          + chartbraille.literary("rit.", caps=False, music=True))
+    with tempfile.TemporaryDirectory() as tmp:
+        c = os.path.join(tmp, "t.chart")
+        # cut down from ChordPro's own tab example, the bars that
+        # crashed the braille proofreader
+        open(c, "w").write(
+            "title: t\nmeter: 4/4\nband:\n  piano\n"
+            "  bass = double bass\n  drums\n"
+            "section Verse 1, 3 bars\n  chords: F, Gadd9/Eb, Bm7\n"
+            "section Chorus, 1 bars\n  chords: G\n"
+            "section Verse 3, 1 bars\n  chords: G\n"
+            "section Chorus 2, 1 bars\n  chords: G\n"
+            "  at bar 1: text \"B:-----------1---5----8---2----:\"\n"
+            "section Chorus 3, 1 bars\n  chords: G\n")
+        import sys
+        import chart
+        old_cfg, old_argv = chart.CONFIG, sys.argv
+        # a build picks a random listening take and keeps it in chartc:
+        # put it all back, or every later test hears a different band
+        kept = {k: getattr(chartc, k) for k in
+                ("TAKE", "TAKE_KEPT", "LISTENING", "SPOKEN")}
+        kept_opts = dict(chartc.LISTEN_OPTS)
+        chart.CONFIG = os.path.join(tmp, "config.json")
+        sys.argv = ["chart", c, "build", "--no-listen", "--outdir",
+                    os.path.join(tmp, "b")]
+        try:
+            with redirect_stdout(io.StringIO()):
+                chart.main()
+            got = "built"
+        except SystemExit as ex:
+            got = "built" if not ex.code else str(ex)[:80]
+        except Exception as ex:
+            got = type(ex).__name__
+        finally:
+            chart.CONFIG, sys.argv = old_cfg, old_argv
+            for k, v in kept.items():
+                setattr(chartc, k, v)
+            chartc.LISTEN_OPTS.clear()
+            chartc.LISTEN_OPTS.update(kept_opts)
+        check("and a chart printing tab as words builds its braille",
+              got == "built", got)
+
+
 def check_text_sweep_fixes():
     """2026-12-06: every lyric sheet and lead sheet of his on the Mac
     (Word, Pages, PDF, plain text) through import. What it taught."""
@@ -11508,6 +11622,7 @@ if __name__ == "__main__":
     check_comping_lines_one_staff()
     check_midi_sweep_fixes()
     check_text_sweep_fixes()
+    check_public_text_sweep_fixes()
     check_import_sweep_fixes()
     check_lead_sheet_from_markers()
     check_medley_round()

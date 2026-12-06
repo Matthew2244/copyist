@@ -1083,6 +1083,26 @@ def is_chord_line(line):
 
 
 TAB_LINE = re.compile(r'^\s*[eEBGDA]\s*[|:][-\d|hpbr/\\~x ]{4,}$')
+# tab with no barline after the string's name ("B-----1----/10---12");
+# four dashes or more, so "A  x2" stays a chord line
+TAB_BARE = re.compile(r'^\s*[eEBGDAbgda]\s*-[-\d|hpbrst/\\~x() ]{3,}$')
+# a chord's fingering, the table at the foot of a guitar sheet:
+# "Am7   x02010", "D/F#  2x023x", "G 3 2 0 0 0 3"
+FINGERING = re.compile(r'^\s*\S+\s+(?:[xX0-9]{6}|(?:[xX0-9]{1,2}\s+)'
+                       r'{5}[xX0-9]{1,2})\s*$')
+# no band plays a line a hundred times; a bigger count is something
+# else (a fingering, a date) and is left as written
+MAX_LINE_REPEAT = 32
+
+
+def is_tab_line(s):
+    # a string's line may carry a note after its last barline: "e|----|
+    # do not use e string"
+    head = re.match(r'^(\s*[eEBGDA]\s*[|:]+[-\d|:hpbr/\\~x ]{8,}[|:])',
+                    s)
+    return bool(TAB_LINE.match(s) or (TAB_BARE.match(s)
+                                      and s.count('-') >= 4)
+                or (head and head.group(1).count('-') >= 8))
 
 
 def classify(text):
@@ -1208,7 +1228,8 @@ def chordline_bars(line, beats, ctx, prev=None):
     s = line
     reps = 1
     m = REPEAT_TAIL.search(s)
-    if m and s[:m.start()].strip():
+    if m and s[:m.start()].strip() and \
+            1 <= int(m.group(1) or m.group(2)) <= MAX_LINE_REPEAT:
         reps = int(m.group(1) or m.group(2))
         s = s[:m.start()]
     # repeat signs repeat: "|: Am | Dm :|" is four bars, the way it is
@@ -1498,6 +1519,15 @@ def parse_chordpro(text, name_hint='Untitled'):
         d = CP_DIRECTIVE.match(s)
         if d:
             name, val = d.group(1).lower(), (d.group(2) or '').strip()
+            if name.startswith(('start_of_', 'so')) and \
+                    re.match(r'\w+\s*=', val):
+                # ChordPro 6 attributes: {start_of_verse label="Verse 2"}
+                # The label is the name; markup in it (a picture) is not
+                lab = re.search(r'label\s*=\s*"([^"]*)"|label\s*=\s*'
+                                r"'([^']*)'|label\s*=\s*(\S+)", val)
+                val = (lab.group(1) or lab.group(2) or lab.group(3)) \
+                    if lab else ''
+                val = re.sub(r'<[^>]*>', '', val).strip()
             if name == 'meta' and val:
                 name, _, val = val.partition(' ')
                 name, val = name.lower(), val.strip()
@@ -1557,7 +1587,7 @@ def parse_chordpro(text, name_hint='Untitled'):
             if env is None and cur is not None and (cur.bars or cur.words):
                 cur = None
             continue
-        if TAB_LINE.match(s):
+        if is_tab_line(s):
             continue
         beats = song['meter'][0]
         if in_grid:
@@ -1654,7 +1684,11 @@ def parse_chordsheet(text, name_hint='Untitled', kind='chordsheet'):
                 cur.repeat = True
                 cur = None
             continue
-        if kind == 'chordsheet' and TAB_LINE.match(s):
+        if kind == 'chordsheet' and is_tab_line(s):
+            continue
+        if kind == 'chordsheet' and FINGERING.match(s) and \
+                normalize_chord(s.split()[0])[0]:
+            # a chord's fingering, not a bar to play
             continue
         h = header_line(s)
         if h and (not h[2] or kind == 'lyrics' or is_chord_line(h[2])
@@ -2207,6 +2241,13 @@ def parse_abc_all(text, name_hint='Untitled'):
     return [parse_abc_tune(t, name_hint) for t in tunes]
 
 
+def _count_words(n, noun):
+    words = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven',
+             'eight', 'nine', 'ten']
+    w = words[n] if n < len(words) else str(n)
+    return f"{w.capitalize()} {noun}{'' if n == 1 else 's'}"
+
+
 def parse_abc_tune(lines, name_hint='Untitled'):
     ctx = _Ctx()
     song = _new_song('abc', name_hint)
@@ -2304,6 +2345,11 @@ def parse_abc_tune(lines, name_hint='Untitled'):
                          key='key-change')
         elif f == 'M':
             mt = _abc_meter(v)
+            if mt and not st['bars'] and not st['cur']['notes']:
+                # an M: under the header, before any note, is the
+                # tune's own meter (a 3/4 header over a 6/4 setting)
+                st['meter'] = st['first_meter'] = song['meter'] = mt
+                return
             if mt and mt != st['first_meter']:
                 ctx.find(f"The meter changes to {mt[0]}/{mt[1]} partway "
                          "through; the chart keeps the first meter for "
@@ -2535,6 +2581,71 @@ def parse_abc_tune(lines, name_hint='Untitled'):
         pickup = first_len
         ctx.find(f"The tune starts with a pickup of {_quarters_words(first_len)}"
                  "; it was kept as a short first bar.")
+    # two bars typed between each pair of barlines, all the way
+    # through (a 4/4 barndance written in bars of eight beats): split
+    lens = [sum(nt['q'] for nt in b['notes']) for b in written]
+    body = lens[1:] if pickup is not None else lens
+    if body and sum(ln == 2 * full for ln in body) >= 0.8 * len(body):
+        halves = []
+        for k, b in enumerate(written):
+            if (k == 0 and pickup is not None) or lens[k] != 2 * full:
+                halves.append(b)
+                continue
+            a, z = dict(b), {'notes': [], 'chords': [], 'mark': None,
+                             'rstart': False, 'rend': b['rend'],
+                             'hard': b['hard'], 'ending_start': None}
+            a['notes'], a['chords'] = [], []
+            a['rend'], a['hard'] = False, False
+            t, cut_at, rem = Fraction(0), None, False
+            for j, nt in enumerate(b['notes']):
+                if cut_at is None and t + nt['q'] > full:
+                    # a note across the split: two tied halves
+                    a['notes'].append(dict(nt, q=full - t, tie=True))
+                    z['notes'].append(dict(nt, q=nt['q'] - (full - t)))
+                    cut_at, rem = j, True
+                elif cut_at is None:
+                    a['notes'].append(nt)
+                    if t + nt['q'] == full:
+                        cut_at = j
+                else:
+                    z['notes'].append(nt)
+                t += nt['q']
+            # a chord names the note it sits over: it goes with that
+            # note to whichever half holds it
+            for ix, sym in b.get('chords', []):
+                if cut_at is None or ix <= cut_at:
+                    a['chords'].append((ix, sym))
+                else:
+                    z['chords'].append((ix - cut_at - 1 + rem, sym))
+            halves += [a, z]
+        ctx.find(f"The tune was typed two bars of {song['meter'][0]}/"
+                 f"{song['meter'][1]} to each barline; each was split "
+                 "in two.")
+        written = halves
+
+    # a bar typed past its meter: a typo in the tune. The form comes in
+    # and the findings name the bars; the melody waits for the fix
+    lens = [sum(nt['q'] for nt in b['notes']) for b in written]
+    long_ = [k + 1 for k, ln in enumerate(lens) if ln > full]
+    # a bar typed a beat short (the last bar of a tune, or of a repeat,
+    # very often in folk settings) is filled out with a rest, so the
+    # tune comes in and the findings name the bars to check
+    short = []
+    for k, b in enumerate(written):
+        if k == 0 and pickup is not None:
+            continue
+        ln = sum(nt['q'] for nt in b['notes'])
+        if 0 < ln < full:
+            b['notes'].append({'q': full - ln, 'midi': None,
+                               'tie': False})
+            short.append(k + 1)
+    if short:
+        ctx.find(f"{_count_words(len(short), 'bar')} came up short of "
+                 f"{song['meter'][0]}/{song['meter'][1]} (as written, "
+                 f"bar{'s' if len(short) > 1 else ''} "
+                 + ", ".join(str(b) for b in short[:8])
+                 + (" and more" if len(short) > 8 else "")
+                 + "); each was filled out with a rest.")
     played = _expand(written, ctx)
 
     # melody: flat, with ties merged into one longer note
@@ -2549,7 +2660,16 @@ def parse_abc_tune(lines, name_hint='Untitled'):
             tie_open = nt['tie']
     lyr = " ".join(_abc_lyric(x) for x in lyrics).strip() or None
     song['melody'] = {'notes': notes, 'lyrics': lyr}
-    if pickup is not None:
+    if long_:
+        ctx.find(f"{_count_words(len(long_), 'bar')} hold more than "
+                 f"{song['meter'][0]}/{song['meter'][1]} as typed (bar"
+                 f"{'s' if len(long_) > 1 else ''} "
+                 + ", ".join(str(b) for b in long_[:8])
+                 + (" and more" if len(long_) > 8 else "")
+                 + "), so the melody was left out and the form came in; "
+                 "fix those bars in the tune and import it again.")
+        song['melody'] = None
+    if pickup is not None and song['melody']:
         song['melody']['pickup_quarters'] = pickup
 
     # chords: one list per played bar, the harmony carried across bars
