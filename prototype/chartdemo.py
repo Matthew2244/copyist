@@ -165,6 +165,10 @@ class Demo:
                 if self.names.get(ti, "").strip().lower() == want]
         if len(hits) == 1:
             return hits[0]
+        tn = re.fullmatch(r'track (\d+)', want)
+        if not hits and tn and int(tn.group(1)) in self.tracks:
+            # an unnamed track, by its number in the file
+            return int(tn.group(1))
         have = [self.names.get(ti, f"(track {ti})") for ti in note_tracks]
         raise SystemExit(
             f"chart: demo track '{name}' "

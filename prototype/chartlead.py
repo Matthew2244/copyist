@@ -879,6 +879,19 @@ def form_from_markers(demo_path, div, barof, first, last):
             secs.append(dict(bar=first, text="A", pm=pa, made=True,
                              events=[] if b == first else
                              [(b, pm, text)]))
+    # words read before a section marker on the same bar (or later)
+    # belong to that section, not past the end of the one before it
+    for k in range(len(secs) - 1):
+        nxt = secs[k + 1]["bar"]
+        moved = [e for e in secs[k]["events"] if e[0] >= nxt]
+        if moved:
+            secs[k]["events"] = [e for e in secs[k]["events"]
+                                 if e[0] < nxt]
+            for e in moved:
+                dest = next(j for j in range(len(secs) - 1, k, -1)
+                            if secs[j]["bar"] <= e[0])
+                secs[dest]["events"] = sorted(
+                    [e] + secs[dest]["events"], key=lambda e_: e_[0])
     if not secs or secs[0]["bar"] > first:
         secs.insert(0, dict(bar=first, text="(start)",
                             pm=parse_marker("Intro" if secs else "A"),
@@ -1346,6 +1359,29 @@ def _bar_list(bars):
     return ", ".join(out)
 
 
+
+def meter_change_inside(dm, countin=0):
+    """The tick of the first meter change inside what was played (or
+    a count-in that starts in another meter), else None. A lead sheet
+    reads one meter, so the interview steers a demo like this to a
+    demo chart before anyone has to answer wrong."""
+    if not dm.mixed_meter():
+        return None
+    segs = dm._segments()
+    all_ns = [n for ns in dm.tracks.values() for n in ns]
+    if not all_ns:
+        return None
+    t_lo = min(n.on for n in all_ns)
+    t_hi = max(n.off or n.on for n in all_ns)
+    inside = [s_ for s_ in segs if s_[0] <= t_lo] or segs[:1]
+    t0 = inside[-1][0]
+    later = [s_ for s_ in segs if t0 < s_[0] < t_hi]
+    if later:
+        return later[0][0]
+    if countin and dm.bar_tick(countin + 1) < t0:
+        return t0
+    return None
+
 def lead_sheet(demo_path, out_path, title=None, composer="", key=None,
                tempo=None, part="piano", chord_track=None, feel=None,
                countin=0, split=(), keys=()):
@@ -1382,12 +1418,10 @@ def lead_sheet(demo_path, out_path, title=None, composer="", key=None,
         segs = dm._segments()
         all_ns = [n for ns in dm.tracks.values() for n in ns]
         t_lo = min(n.on for n in all_ns)
-        t_hi = max(n.off or n.on for n in all_ns)
         inside = [s_ for s_ in segs if s_[0] <= t_lo]
         t0, tn, td = inside[-1]
-        later = [s_ for s_ in segs if t0 < s_[0] < t_hi]
-        if later or countin and dm.bar_tick(countin + 1) < t0:
-            where = later[0][0] if later else t0
+        where = meter_change_inside(dm, countin)
+        if where is not None:
             raise SystemExit(
                 "chart: this demo changes meter at bar "
                 f"{dm.bar_of(where)}, inside what you played, and a lead "
@@ -1699,6 +1733,12 @@ def lead_sheet(demo_path, out_path, title=None, composer="", key=None,
         # the marker hands it to the band ("comp"); a repeat names the
         # bars it plays, since its second ending comes later in the demo
         take = "" if pm.get("comp") else ", as played"
+        if take and not any(struck.get(b_) for a, z in played
+                            for b_ in range(a, z + 1)):
+            # a marker's section the track never plays in (the intro
+            # before his chords come in): nothing of his to play back,
+            # so the part rests there
+            mode = "tacet"
         if take and len(played) > 1:
             take += " bars " + " and ".join(
                 f"{a}-{b}" if b > a else f"{a}" for a, b in played)

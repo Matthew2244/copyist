@@ -10267,6 +10267,75 @@ def check_import_sweep_fixes():
           [l for l in text.split('\n') if 'arranger' in l])
 
 
+def check_midi_sweep_fixes():
+    """2026-12-06: 295 MIDI files (all of his own, a sample of every
+    library) run through the interview pressing Enter at every
+    question, then built. What that taught the interview."""
+    import os
+    import tempfile
+    import types
+    import chartc
+    import chartnew
+    print("\n== What real MIDI files taught the interview ==")
+
+    def N(p, on=0, chan=0):
+        return types.SimpleNamespace(pitch=p, on=on, off=on + 100,
+                                     chan=chan)
+    # a groove: kick or snare under every hat
+    kit = [N(p, (i // 2) * 120) for i, p in
+           enumerate([36, 42, 38, 42, 36, 42, 38, 46] * 4)]
+    check("a kit is known by its notes",
+          chartnew.kit_like(kit) and not chartnew.kit_like(
+              [N(p, i * 120) for i, p in enumerate([60, 64, 67, 72])])
+          # a bari line in the kit's low numbers, one note at a time
+          and not chartnew.kit_like(
+              [N(p, i * 120) for i, p in
+               enumerate([36, 38, 42, 46, 49, 36, 38, 40] * 4)]))
+    check("Logic's 'Classic Electric Piano' on a kit is the drums",
+          chartnew.guess_instrument("Classic Electric Piano", "drums",
+                                    kit) == "drums")
+    check("an unnamed track on channel 10 is the drums",
+          chartnew.guess_instrument(None, "song",
+                                    [N(60, 0, 9), N(62, 10, 9)])
+          == "drums")
+    chords = [N(p, (i // 3) * 480) for i, p in
+              enumerate([60, 64, 67, 62, 65, 69])]
+    check("an unnamed track of chords is offered as piano",
+          chartnew.guess_instrument("", "", chords) == "piano")
+    check("an unnamed low line is offered as bass",
+          chartnew.guess_instrument("", "", [N(p, i * 240) for i, p in
+                                             enumerate([36, 41, 43, 38])])
+          == "bass")
+    check("a named track still wins over the notes",
+          chartnew.guess_instrument("Trumpet 1", "", chords)
+          == "trumpet")
+
+    real_ask, real_say = chartnew.ask, chartnew.say
+    try:
+        chartnew.ask = lambda q, d="": d
+        chartnew.ask.eof = False
+        chartnew.say = lambda *a: None
+        got = chartnew.ask_until(
+            "Tempo", "999", lambda t: t == "" or (20 <= float(t) <= 400)
+            or chartc.fail("out of range"), "a number")
+        check("an offered answer that fails its own check never loops",
+              got == "")
+    finally:
+        chartnew.ask, chartnew.say = real_ask, real_say
+
+    d = tempfile.mkdtemp()
+    path = os.path.join(d, 't.chart')
+    with open(path, 'w') as f:
+        f.write('title: t\nkey: C\nmeter: 4/4\ntempo: 100\n\nband:\n'
+                '  bass = electric bass octave +1\n'
+                '  horn = trumpet, demo "Tpt" octave +1\n\n'
+                'section A, 1 bars\n  chords: C\n')
+    ch = chartc.parse_chart(path)
+    check("band lines read 'octave +1', with or without a demo track",
+          [b['demo_octave'] for b in ch['band']] == [1, 1],
+          [b.get('demo_octave') for b in ch['band']])
+
+
 def check_comping_lines_one_staff():
     """2026-12-06: the piano part printed an empty left-hand staff
     under every slash section. Book piano parts hide it: a line where
@@ -11300,6 +11369,7 @@ if __name__ == "__main__":
     check_flower_read()
     check_four_bars_a_line()
     check_comping_lines_one_staff()
+    check_midi_sweep_fixes()
     check_import_sweep_fixes()
     check_lead_sheet_from_markers()
     check_medley_round()

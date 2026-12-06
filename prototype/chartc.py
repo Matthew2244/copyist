@@ -390,6 +390,12 @@ for _n, (_disp, _sid) in _MORE_PERC.items():
 # What players call their instruments — normalized before lookup, the
 # same courtesy the directive words get.
 INSTRUMENT_ALIASES = {
+    # the abbreviations a DAW track or an exported file carries
+    # ("horns - tpt1.mid", "tbn"): unambiguous ones only; a bare alto
+    # or tenor may be a singer, so those wait for context
+    'tpt': 'trumpet', 'trp': 'trumpet', 'tbn': 'trombone',
+    'trb': 'trombone', 'tbone': 'trombone', 'flt': 'flute',
+    'vox': 'voice',
     'bari sax': 'baritone sax', 'bari': 'baritone sax',
     'sop sax': 'soprano sax',
     'horn': 'french horn', 'f horn': 'french horn',
@@ -1230,7 +1236,10 @@ def parse_chart(path):
             m = re.match(r'([\w -]+?)(?:\s*=\s*([\w -]+?))?'
                          r'(?:,\s*detail (\w[\w-]*))?'
                          r'(?:,\s*tuning ([\w ]+))?'
-                         r'(?:,\s*demo "([^"]+)"(?:\s+octave (-?\d+))?)?'
+                         r'(?:,\s*demo "([^"]+)")?'
+                         # "octave +1" as the interview writes it, with or
+                         # without a named demo track before it
+                         r'(?:,?\s+octave ([+-]?\d+))?'
                          r'(?:,\s*keyswitches "([^"]+)")?'
                          r'(?:,\s*drummap "([^"]+)")?'
                          r'(,\s*one staff)?'
@@ -3745,7 +3754,12 @@ def resolve_demo(chart, plans, band, labels, chart_path, findings,
                         else os.path.join(chart_dir, ref['file'])
                     dm = chartdemo.load_demo(f)
                     track = ref['track']
-                elif sel and sel.lower().endswith(('.mid', '.midi')):
+                elif sel and sel.lower().endswith(('.mid', '.midi')) and (
+                        not demo_path or os.path.exists(
+                            sel if os.path.isabs(sel)
+                            else os.path.join(chart_dir, sel))):
+                    # a file, unless it's a track that happens to be named
+                    # like one ("Lisiecki08-12.MID" in a piano recording)
                     dm = chartdemo.load_demo(sel if os.path.isabs(sel)
                                              else os.path.join(chart_dir, sel))
                     track = None

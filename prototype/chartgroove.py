@@ -4450,7 +4450,10 @@ def comp_shells(bar, state, chords, absbar=0, next_chord=None):
         cands = [m + 12 if m < 46 else m - 12 if m > 58 else m
                  for m in cands]
         low = min(cands, key=lambda m: (abs(m - anchor), m))
-        other = [pc for pc in pcs if pc != low % 12][0]
+        # a chord whose two shell tones are one pitch (a bare fifth, a
+        # power chord) still gets a second note: the fifth above
+        other = next((pc for pc in pcs if pc != low % 12),
+                     (low + 7) % 12)
         up = low + 1
         while up % 12 != other:
             up += 1

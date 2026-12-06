@@ -49,6 +49,9 @@ def track_instrument(name):
     "kit") offers that as the answer, so Enter is enough."""
     if not name:
         return ""
+    # "Trumpet in B♭" as Sibelius and Dorico export it
+    name = name.replace("♭", "b").replace("♯", "#")
+    name = re.sub(r"saxophone", "sax", name, flags=re.I)
     inst = chartc.canonical_instrument(name)
     if inst in chartc.HORNS:
         return inst
@@ -83,29 +86,100 @@ PLUGIN_HINTS = [
 ]
 
 
+# what a DAW calls a track nobody named: it says nothing about who
+# plays it (Logic's "Classic Electric Piano" sat on a drums.mid)
+DAW_DEFAULT_NAMES = re.compile(
+    r"^(classic electric piano|software instrument|inst(rument)? ?\d*|"
+    r"midi ?\d*|track ?\d*|untitled|new track|audio ?\d*|"
+    r"sequenced by.*|copyright.*|)$")
+
+# General MIDI's kit: kick, snare, hats, cymbals and toms
+_KIT = {'kick': {35, 36}, 'snare': {37, 38, 39, 40},
+        'hat': {42, 44, 46}, 'cymbal': {49, 51, 52, 53, 55, 57, 59},
+        'tom': {41, 43, 45, 47, 48, 50}}
+
+
+def kit_like(notes):
+    """A drum kit by its notes: on channel 10, or kick and snare with
+    hats or cymbals making up nearly everything played."""
+    if not notes:
+        return False
+    if all(getattr(n, "chan", None) == 9 for n in notes):
+        return True
+    ps = [n.pitch for n in notes]
+    every = set().union(*_KIT.values())
+    pieces = {k for k, v in _KIT.items() if v & set(ps)}
+    # a kit plays pieces together (kick under the hat); a bari or bass
+    # line in the same low numbers plays one note at a time
+    ons = {}
+    for n in notes:
+        ons.setdefault(n.on, set()).add(n.pitch)
+    together = sum(len(v) > 1 for v in ons.values()) / len(ons)
+    return bool({'kick', 'snare'} <= pieces
+                and pieces & {'hat', 'cymbal'}
+                and together >= 0.15
+                and sum(p in every for p in ps) >= 0.85 * len(ps))
+
+
+def by_what_was_played(notes):
+    """No name says who: the notes do. Chords are a piano, a low line
+    a bass, any other line the piano too (it prints every range)."""
+    if not notes:
+        return ""
+    if kit_like(notes):
+        return "drums"
+    ons = {}
+    for n in notes:
+        ons.setdefault(n.on, []).append(n.pitch)
+    stacked = sum(len(v) > 1 for v in ons.values()) / len(ons)
+    if stacked >= 0.25:
+        return "piano"
+    ps = sorted(n.pitch for n in notes)
+    return "bass" if ps[len(ps) // 2] < 52 else "piano"
+
+
 def guess_instrument(track_name, file_name="", notes=()):
     """The best first answer for a track: its own name, a plugin it is
-    named after, channel 10 (General MIDI's drums), then the demo file's
-    own name ("it takes faith piano.MID"). Empty when nothing says."""
-    got = track_instrument(track_name)
-    if got:
-        return got
-    for text in (track_name or "", file_name or ""):
+    named after, channel 10 or a kit's notes, the demo file's own name
+    ("it takes faith piano.MID"), then what was played. A DAW's default
+    track name counts for nothing, and a kit played under another
+    instrument's name is still a kit."""
+    name = (track_name or "").strip()
+    if DAW_DEFAULT_NAMES.match(name.lower()):
+        name = ""
+    kit = kit_like(notes)
+
+    def from_text(text):
         low = text.lower()
+        got = track_instrument(text)
+        if got:
+            return got
+        # "horns - alto", "sax tenor": with a horn word, a bare alto,
+        # tenor or soprano is the saxophone, not the singer
+        if re.search(r"\bhorns?\b|\bsax", low):
+            for w in ("soprano", "alto", "tenor", "baritone", "bari"):
+                if re.search(r"\b%s\b" % w, low):
+                    return chartc.canonical_instrument(w + " sax")
         for pat, inst in PLUGIN_HINTS:
             if re.search(pat, low):
                 return inst
-        if text is track_name and notes and \
-                all(getattr(n, "chan", None) == 9 for n in notes):
-            return "drums"
-        # the file's last word: "my tune trumpet.mid"
+        # the file's last words: "my tune trumpet.mid"
         words = re.sub(r"[_\-.]+", " ", low).split()
         for k in (2, 1):
             if len(words) >= k:
                 got = track_instrument(" ".join(words[-k:]))
                 if got:
                     return got
-    return ""
+        return ""
+    got = from_text(name) if name else ""
+    if kit and got != "drums":
+        return "drums"
+    if got:
+        return got
+    got = from_text(file_name or "")
+    if got and (got == "drums") == kit:
+        return got
+    return by_what_was_played(notes) or got
 
 
 def common_title(paths):
@@ -223,6 +297,15 @@ def ask_until(prompt, default, check, help_):
             say(f"'{got}' doesn't read as that. {help_}.")
             if ask.eof:
                 return default
+            if got == default:
+                # the offered answer itself failed: never offer it again
+                default = ""
+                try:
+                    check(default)
+                except (SystemExit, ValueError):
+                    pass
+                else:
+                    return default
 
 
 def interview_no_demo(out_path, composer='', cfg=None):
@@ -342,6 +425,14 @@ def interview(out_path, demo_path, composer='', cfg=None):
         for ti in sorted(d.tracks):
             tracks.append((f, ti, d.names.get(ti, f"track {ti}"),
                            d.tracks[ti]))
+    tracks = [t for t in tracks if t[3]]
+    if not tracks:
+        # a tempo map or a markers-only export: nothing was played
+        sys.exit(f"chart: {os.path.basename(demo_path)} has no notes in "
+                 "it, only timing (a tempo map or markers), so there is "
+                 "nothing to chart. Export the MIDI parts and bring "
+                 "those in; the tempo map can ride along as a second "
+                 "file.")
     if len(files) == 1:
         say(f"Read it: {len(tracks)} playing track(s) in "
             f"{os.path.basename(demo_path)}.")
@@ -444,6 +535,15 @@ def interview(out_path, demo_path, composer='', cfg=None):
             tempo_q = "Tempo, dotted quarter to the beat"
         else:
             tempo_default = str(round(quarter_bpm))
+        # a file's tempo out of the chart's range (a classical MIDI's
+        # 600 or 12) is felt in double or half time: offer that, or
+        # Enter would be refused forever
+        t_ = float(tempo_default)
+        while t_ > 400:
+            t_ /= 2
+        while 0 < t_ < 20:
+            t_ *= 2
+        tempo_default = str(round(t_)) if t_ > 0 else ""
     tempo = ask_until(tempo_q, tempo_default,
                       lambda t: t == "" or (20 <= float(t) <= 400)
                       or chartc.fail("tempo out of range"),
@@ -467,10 +567,17 @@ def interview(out_path, demo_path, composer='', cfg=None):
                 + " plays chords"
                 + (f", and the demo carries "
                    f"{chartc.n_of(len(marks), 'marker')}" if marks else ""))
+        # a meter change inside the playing: a lead sheet reads one
+        # meter, so Enter takes the demo chart, which reads them all
+        mc = chartlead.meter_change_inside(dm, int(countin or 0))
+        if mc is not None:
+            said += (f". The meter changes at bar {dm.bar_of(mc)}, which "
+                     "a lead sheet can't follow yet, so no is the "
+                     "answer that works")
         lead = ask(f"{said}. Make a lead sheet: chord symbols where you "
                    "played them, the form from the markers and from what "
                    "you played twice, and what each marker says? yes or "
-                   "no", "yes")
+                   "no", "no" if mc is not None else "yes")
         if not lead.lower().startswith("n"):
             part = ask("Which instrument does the lead sheet print for",
                        "piano")
@@ -570,6 +677,10 @@ def interview(out_path, demo_path, composer='', cfg=None):
             label = f"{label} {n}"
         if f == demo_path:
             src = dm.names.get(ti)
+            if not src and len(dm.tracks) > 1:
+                # an unnamed track among several: the chart names it by
+                # number, or the build cannot tell which one is meant
+                src = f"track {ti}"
         else:
             # its own file: the band line names the file, not a track
             # forward slashes: a chart written on Windows opens on a Mac
@@ -683,7 +794,19 @@ def interview(out_path, demo_path, composer='', cfg=None):
         lo = max(min(bo(n.on) for n in notes), ci + 1)
         hi = max(bo(n.on) for n in notes)
         if hi >= lo:
-            lines.append(f"  {label}: from demo bars {lo}-{hi}")
+            # a figure never crosses a meter change: it is cut there
+            # (the build reads each piece in its own meter)
+            cuts = [b for b, _ in meter_events if lo < b <= hi]
+            edges = [lo] + cuts + [hi + 1]
+            # and a piece where the part rests throughout is left out:
+            # the build refuses a figure with nothing in it
+            played = {bo(n.on) for n in notes}
+            pieces = [(a, z - 1) for a, z in zip(edges, edges[1:])
+                      if any(a <= b_ <= z - 1 for b_ in played)]
+            if pieces:
+                lines.append(f"  {label}: " + ", ".join(
+                    f"from demo bars {a}-{z}" if z > a
+                    else f"from demo bars {a}" for a, z in pieces))
     with open(out_path, 'w', encoding='utf-8') as f:
         f.write("\n".join(lines) + "\n")
     say(f"Wrote {os.path.basename(out_path)}: {chartc.n_of(len(band), 'part')}, every "
