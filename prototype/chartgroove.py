@@ -2542,7 +2542,11 @@ def arrival_pc(c, d, root_only=False):
         return _bass_pc(c)
     tones = {i % 12 for i in _tones(c)}
     dist = _WALK['arrival_degree'].get(_family(c), {'0': 1})
-    opts = [(int(k), v) for k, v in dist.items()
+    # the root's share eased: the form's own landings (a section's first
+    # bar, every eighth bar) are roots already, and FiloBass's two in
+    # three counts those too (ours ran 79%, 2026-12-07)
+    opts = [(int(k), v * (0.82 if int(k) == 0 else 1.0))
+            for k, v in dist.items()
             if int(k) == 0 or (int(k) in tones and int(k) in (3, 4, 6, 7))]
     return (_root_pc(c) + _roll(opts, d)) % 12
 
@@ -2633,13 +2637,18 @@ def walk_bar(beats, prev, d, arrive, next_arrive, home=None):
                     w *= 0.6 if abs(m - cur) <= 2 else 0.15
                 gap = abs(goal - m)
                 w *= 1.0 / (1.0 + max(0, gap - 4 * (left - 1)) ** 2)
+                if left <= 2 and (goal - m) * (goal - cur) < 0:
+                    # walking past the note it's headed for, only to
+                    # turn back into it: real lines do it, but far less
+                    # (the bar's last turns ran 56% and 62%)
+                    w *= 0.3
                 if len(seg) > 1 or out:
                     # a walking line has momentum: going up, it tends to
                     # keep going up (FiloBass turns 43% of the time; ours
                     # zig-zagged at 52%)
                     prev_n = seg[-2] if len(seg) > 1 else out[-1]
                     if (m - cur) * (cur - prev_n) > 0:
-                        w *= 1.35
+                        w *= 1.8
                 w *= 1.0 / (1.0 + ((m - centre) / 11.0) ** 4)
                 opts.append((m, w))
             if strong:
@@ -2656,10 +2665,19 @@ def walk_bar(beats, prev, d, arrive, next_arrive, home=None):
             goal = _fold_bass(_near(goal_pc, cur), lo_h, hi_h)
             walk_bar.goal = goal
             opts = []
+            prev_n = seg[-2] if len(seg) > 1 else (out[-1] if out
+                                                    else None)
             for iv, w in appr:
                 ap = goal + iv
                 if ap == cur or not 28 <= ap <= 55:
                     continue
+                # the lead-in that keeps the line going the way it was
+                # going, into the goal without doubling back, is the one
+                # a walking bassist plays most (FiloBass turns 43% of the
+                # time; ours turned 52%, mostly here)
+                if prev_n is not None and (ap - cur) * (cur - prev_n) > 0 \
+                        and (goal - ap) * (ap - cur) > 0:
+                    w *= 3.0
                 opts.append((ap, w))
             seg.append(_roll(opts, d) if opts else goal - 1)
         out += seg[:want]
@@ -5225,8 +5243,12 @@ def plan_solo(chord_fn, total_bars, bar_beats, lo, hi, feel, seed,
             return None
         bot, top = bounds(a)
         for _try in range(4):
-            kind_, r = _roll([(x, x[1]['players'] + (8 if x[0] == 'two'
-                                                     else 0))
+            # how many players share a figure counts, but by its square
+            # root: weighted straight, the plainest, most-shared licks
+            # won nearly every time and pulled every line inside and
+            # onto eighths (2026-12-07, against Weimar)
+            kind_, r = _roll([(x, math.sqrt(x[1]['players'])
+                               + (2 if x[0] == 'two' else 0))
                               for x in pool], d)
             p = _near((r0 + r['deg']) % 12, cur)
             ps = [p]
@@ -5245,9 +5267,14 @@ def plan_solo(chord_fn, total_bars, bar_beats, lo, hi, feel, seed,
                 rel = (ps[i] - _root_pc(cc)) % 12
                 ok = {x % 12 for x in _tones(cc)} | \
                     {x % 12 for x in _colors(cc)}
-                if abs(r['on'][i] - round(r['on'][i])) < 1e-6:
-                    return rel in ok
                 sc = {x % 12 for x in _scale(cc)}
+                if abs(r['on'][i] - round(r['on'][i])) < 1e-6:
+                    # on the beat: a chord tone or a colour, or (inside
+                    # the lick, never where it lands) a scale note
+                    # passing through, the way the players it came from
+                    # put one there (Weimar: 16% of on-beat notes; the
+                    # filter had kept only the most inside licks)
+                    return rel in ok or (i + 1 < len(ps) and rel in sc)
                 nxt_p = ps[i + 1] if i + 1 < len(ps) else None
                 return rel in sc or rel in ok or (
                     nxt_p is not None and abs(nxt_p - ps[i]) == 1)
@@ -5331,13 +5358,13 @@ def plan_solo(chord_fn, total_bars, bar_beats, lo, hi, feel, seed,
         # use them (Weimar: 18% of notes in triplets, 20% in sixteenths;
         # ours were 7% and 0.2% — lines ran like a metronome of eighths)
         p_trip = _SOLO['grid'].get('triplet', 0.18) * (1.2 if a == 'state'
-                                                       else 2.7)
-        p16 = {'state': 0.12, 'develop': 0.3, 'peak': 0.4,
+                                                       else 3.0)
+        p16 = {'state': 0.12, 'develop': 0.36, 'peak': 0.45,
                'home': 0.1}[a] * (1.0 if BPM <= 200 else 0.35) * \
             (0.3 if voice == 'voice' else 1.0)   # scat lives in 8ths
         p_tarp = {'state': 0.06, 'develop': 0.12, 'peak': 0.14,
                   'home': 0.06}[a]
-        half = _SOLO.get('half_step_into_beat_tone', 0.29) + 0.06
+        half = _SOLO.get('half_step_into_beat_tone', 0.29) + 0.14
         step = 0.5
         n = max(2, int(length / step * dens))
         if n % 2:
@@ -5358,7 +5385,7 @@ def plan_solo(chord_fn, total_bars, bar_beats, lo, hi, feel, seed,
             # calibrated so the whole solo lands near the real players'
             # mix on the beat (Weimar: tone 54%, colour 30%, other 16%)
             # once the guide tones at the changes are counted in
-            cat = _roll([('tone', 0.38), ('color', 0.36), ('other', 0.26)],
+            cat = _roll([('tone', 0.24), ('color', 0.38), ('other', 0.38)],
                         d)
             # the guide tones still mark most changes (the line knows the
             # changes), but not every one: real players land a 3rd or a
@@ -5466,7 +5493,12 @@ def plan_solo(chord_fn, total_bars, bar_beats, lo, hi, feel, seed,
                 # outlining the chord on its way (real lines leap a third
                 # 18% of the time; ours stepped by half steps instead)
                 root_ = _root_pc(c)
-                ct = {iv % 12 for iv in _tones(c)}
+                # a chord tone or a colour: a line outlines the upper
+                # chord too (off the beat, real players' notes are half
+                # chord tones and a third colours; ours ran two thirds
+                # chord tones)
+                ct = {iv % 12 for iv in _tones(c)} | (
+                    {iv % 12 for iv in _colors(c)} if d() < 0.55 else set())
                 ways = [m for m in range(tg - 5, tg + 6)
                         if 3 <= abs(m - tg) <= 5 and (m - root_) % 12 in ct
                         and m != nxt_tg and abs(m - nxt_tg) <= 5]
@@ -5571,7 +5603,7 @@ def plan_solo(chord_fn, total_bars, bar_beats, lo, hi, feel, seed,
             kind = ks[told % len(ks)]
             told += 1
             # the opening leaves room: short ideas, real air after them
-            length = min(phrase_len(2, 8), max_len)
+            length = min(phrase_len(3, 8), max_len)
             rest = breath() * space * 1.5
         elif a == 'develop':
             ks = kinds['develop']
@@ -5628,7 +5660,10 @@ def plan_solo(chord_fn, total_bars, bar_beats, lo, hi, feel, seed,
                         break
                     c = chord_fn(at) or c0
                     q = fit(scale_move(q, stp * flip, c) if i else q, a)
-                    if at % 1 == 0 and a != 'state':
+                    if at % 1 == 0 and a != 'state' and (
+                            i == 0 or i == len(motif) - 1 or d() < 0.6):
+                        # the idea's first and last notes sit on the
+                        # chord; one in the middle may pass through
                         q = snap(q, c, _tones(c) + _colors(c))
                     nxt = motif[i + 1][0] if i + 1 < len(motif) else 2.0
                     notes.append((at, (nxt - on) * 0.9, q, v))
@@ -5650,7 +5685,7 @@ def plan_solo(chord_fn, total_bars, bar_beats, lo, hi, feel, seed,
             # the idea keeps talking: it grows into a line through the
             # rest of the phrase (early on, sometimes it just breathes)
             said = max(n[0] for n in notes)
-            if t + length - said >= 1.5 and (a != 'state' or d() < 0.55):
+            if t + length - said >= 1.5 and (a != 'state' or d() < 0.65):
                 at = math.ceil((said + 0.5) * 2 - 1e-6) / 2
                 cur = eighth_line(at, t + length - at, a, cur, v,
                                   chord_fn(at) or c0)
@@ -5782,6 +5817,24 @@ def plan_solo(chord_fn, total_bars, bar_beats, lo, hi, feel, seed,
                 notes.append((at, total - at, fit(goal, 'home'), 68))
             break
         last_kind = kind
+        # a way in off the grid: a quick pickup into a phrase begun on
+        # the beat, a sixteenth or two triplets stepping in (Weimar: 16%
+        # of phrases start between the beat and the 'and'; ours 5%)
+        mine_ = sorted(n_ for n_ in notes if t - 1e-6 <= n_[0] <
+                       t + length + 1e-6)
+        if mine_ and mine_[0][0] % 1 == 0 and mine_[0][0] >= 1.0 and \
+                not any(mine_[0][0] - 1.0 < n_[0] < mine_[0][0] - 1e-6
+                        for n_ in notes) and a != 'state' and d() < 0.45:
+            f_at, _fl, f_p, f_v = mine_[0][:4]
+            cp = chord_fn(f_at - 0.25) or c0
+            below = f_p - 1 if d() < 0.6 else scale_move(f_p, 1, cp)
+            if d() < 0.5:
+                notes.append((f_at - 0.25, 0.2, below, f_v - 6))
+            else:
+                notes.append((f_at - 2 / 3, 0.28,
+                              scale_move(below, -1 if below < f_p else 1,
+                                         cp), f_v - 8))
+                notes.append((f_at - 1 / 3, 0.28, below, f_v - 6))
         # the breath counts from where the phrase really ended: an idea
         # stated in two beats isn't followed by the silence of the
         # phrase it never played (2026-10-01, measured against Weimar:
@@ -5795,7 +5848,7 @@ def plan_solo(chord_fn, total_bars, bar_beats, lo, hi, feel, seed,
         t = math.ceil(t * 2 - 1e-6) / 2
         # the next phrase usually comes in on an upbeat (Weimar: more
         # than half of all phrases start on an 'and')
-        if d() < 0.55 and t % 1 == 0:
+        if d() < 0.35 and t % 1 == 0:
             t += 0.5
     for b0, b1 in breaks:
         # a solo break: the band has stopped and the soloist talks

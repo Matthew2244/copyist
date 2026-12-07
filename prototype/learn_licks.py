@@ -25,14 +25,14 @@ from learn_solos import DEFAULT, chord  # noqa: E402
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data',
                    'lick_stats.json')
-GRID = 6                    # sixths of a beat: eighths and triplets both
+GRID = 12                   # twelfths of a beat: eighths, triplets and sixteenths (was 6: no sixteenth could be learned)
 MIN_COUNT = 4               # heard at least this often
 MIN_PLAYERS = 3             # from at least this many different solos
 
 
 def on_grid(x):
     g = round(x * GRID) / GRID
-    return g if abs(g - x) < 0.06 else None
+    return g if abs(g - x) < 0.035 else None
 
 
 def main(db):

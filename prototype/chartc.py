@@ -2126,8 +2126,17 @@ def say_road(listen_path):
                                  xml, re.S):
         m_ = chartaudio._measures(body)
         mk = [chartaudio.roadmap_marks(m) for _n, m in m_]
-        road = mk if road is None else [a | b for a, b in zip(road, mk)]
-        ms = ms or m_
+        # parts may differ by a bar (the band's ending adds one to some):
+        # the road is every part's marks, as long as the longest part
+        # (zip had cut it short and the walk read past its end)
+        if road is None:
+            road = mk
+        else:
+            n_ = max(len(road), len(mk))
+            road = [(road[i] if i < len(road) else set())
+                    | (mk[i] if i < len(mk) else set()) for i in range(n_)]
+        if ms is None or len(m_) > len(ms):
+            ms = m_
     if not ms or not any(k & {'ds', 'dc'} or any(
             x.startswith('cut:') for x in k) for k in road or []):
         return None
@@ -7014,6 +7023,15 @@ def _compile_rest(chart, band, groups, labels, plans, total,
                             isinstance(t[1], str) and
                             t[1].lower().startswith('solo') for t in
                             plan['texts'][label])):
+                    if sec.get('endings'):
+                        k_, into_, _ln = ending_at(sec, off)
+                        if k_ >= 2 and into_ == 0:
+                            # a later ending is reached by a jump from
+                            # the body, never from the bar printed
+                            # before it: its first chord is restated
+                            # (2026-12-07: ending 2 had lost a G7 because
+                            # ending 1 happened to end on one)
+                            governing[0] = None
                     for beat, chord in sec['content'][off]:
                         if chord is None:
                             # no chord: printed once where it starts, so

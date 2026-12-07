@@ -11660,6 +11660,96 @@ section End, 4 bars
         check("pages: N is said back for each part",
               run.returncode == 0 and re_.search(
                   r"piano: (fit on 1 pages?|\d+ pages, not 1)", out), out[-600:])
+        # an out head of two sections is one D.S. run, not two folds
+        run2 = """title: Run Test
+key: F
+meter: 4/4
+tempo: 140
+feel: swing
+
+band:
+  piano
+  bass
+
+section Intro, 4 bars
+  chords: Gm7, C7, Gm7, C7
+  all: groove
+
+section A, 8 bars
+  chords: F, D7, Gm7, C7, F, D7, Gm7 C7@3, F
+  all: groove
+
+section B, 8 bars
+  chords: Bb, Bb, Bbm, Bbm, F, D7, G7, C7
+  all: groove, hits bar 8 on 1, 3
+
+section Solos, 8 bars, label "Solos"
+  chords: F, F, Bb, Bb, F, D7, Gm7, C7
+  all: groove
+
+section A2, 8 bars
+  chords: F, D7, Gm7, C7, F, D7, Gm7 C7@3, F
+  all: groove
+
+section B2, 8 bars
+  chords: Bb, Bb, Bbm, Bbm, F, D7, G7, C7
+  all: groove, hits bar 8 on 1, 3
+
+section End, 4 bars
+  chords: F, Db7, C7, F
+  all: groove
+"""
+        cp4 = os.path.join(tmp, "run.chart")
+        with open(cp4, "w") as fh:
+            fh.write(run2)
+        rs = []
+        got = chartfold.fold(cp4, write=True, say=rs.append)
+        new4 = open(cp4).read()
+        check("an out head of A and B folds as one D.S. al Coda",
+              got == 16 and "section A2" not in new4
+              and "section B2" not in new4
+              and new4.count("segno") == 1 and "at bar 8: to coda" in new4
+              and any("walks the same" in x for x in rs), (got, rs, new4))
+        # a later ending is reached by a jump: its first chord is printed
+        # even when ending 1 ended on the same chord
+        endc = """title: Ending Test
+key: C
+meter: 4/4
+tempo: 120
+
+band:
+  piano
+
+section A, 4 bars, repeat 2x
+  chords: C, F, Dm7
+  ending 1, 1 bars: chords: G7
+  ending 2, 1 bars: chords: G7 C@3
+  piano: groove
+"""
+        cp5 = os.path.join(tmp, "endings.chart")
+        with open(cp5, "w") as fh:
+            fh.write(endc)
+        od = os.path.join(tmp, "endout")
+        subprocess.run([sys.executable, os.path.join(here, "chart.py"), cp5,
+                        "build", "--outdir", od, "--no-listen", "--exports",
+                        "pages"], capture_output=True, text=True)
+        px = [f for f in os.listdir(od) if f.endswith("piano.musicxml")]
+        xml = open(os.path.join(od, px[0])).read() if px else ""
+        m2 = re_.search(r'<measure[^>]*>(?:(?!</measure>).)*?<ending '
+                        r'number="2"[^>]*type="start"(?:(?!</measure>).)*'
+                        r'</measure>', xml, re_.S)
+        check("ending 2 restates its first chord after ending 1's same "
+              "chord", bool(m2) and "<root-step>G</root-step>" in m2.group(0),
+              m2.group(0)[:400] if m2 else xml[-400:])
+    import chartaudio
+    try:
+        chartaudio.expand_roadmap(
+            [("1", "<sound dalsegno=\"segno\"/>"), ("2", ""), ("3", "")],
+            [{"ds"}])
+        ok_ = True
+    except IndexError:
+        ok_ = False
+    check("a road map read from a part a bar short never reads past it", ok_)
 
 
 if __name__ == "__main__":

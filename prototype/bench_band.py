@@ -131,7 +131,10 @@ def main():
                     if chord_at(q - 0.5) != c:
                         b_arr[(m - G._root_pc(c)) % 12] += 1
                         if i:
-                            b_app[m - bs[i - 1][1]] += 1
+                            # approach minus target, the way
+                            # learn_walking counts it (this had the sign
+                            # flipped: under read as over)
+                            b_app[bs[i - 1][1] - m] += 1
                 if i:
                     st = m - bs[i - 1][1]
                     b_step[st] += 1

@@ -330,7 +330,8 @@ def expand_roadmap(ms, marks=None):
     D.S. back to the sign (or a D.C. to the top), through once more
     without repeats, and out — at "To Coda" over to the coda, or at
     Fine to a stop. A chart with no road map is just its repeats."""
-    marks = marks or [roadmap_marks(m) for _n, m in ms]
+    marks = list(marks or [roadmap_marks(m) for _n, m in ms])
+    marks += [set()] * (len(ms) - len(marks))   # never read past the end
     jump = next((i for i, mk in enumerate(marks)
                  if 'ds' in mk or 'dc' in mk), None)
     if jump is None:

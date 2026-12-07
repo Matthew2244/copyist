@@ -34,6 +34,7 @@ if HERE not in sys.path:
 MIN_BODY = 4          # bars two choruses must share before a repeat pays
 MAX_ENDING = 8        # an ending longer than this is a different chorus
 MIN_DS = 8            # bars a D.S. must save before it beats writing out
+AL_FINE = False       # see plan(): the listen doesn't end at a Fine yet
 _PLAIN_HEADER = ('label',)
 
 
@@ -205,6 +206,13 @@ class Section:
                 if not s.startswith('ending:'):
                     self.plain = False
         self.other = keep
+        # the page prints every ending: bars as printed, for lining the
+        # build's bars up with the sections (a 12-bar section with a
+        # 2-bar and a 2-bar ending prints 14)
+        ends = [int(m.group(1)) for m in
+                (re.match(r'ending [\d ,&and-]+,\s*(\d+) bars?:', o)
+                 for o in self.other) if m]
+        self.printed = (self.bars or 0) + sum(ends[1:])
 
     def text(self):
         head = f"section {self.name}, {self.bars} bars"
@@ -328,18 +336,18 @@ def bar_table(parts, secs):
     names = sorted(parts)
     per = {n: [b for b in part_bars(parts[n]) if b[0] != '0']
            for n in names}
-    total = sum(s.bars for s in secs)
+    total = sum(s.printed for s in secs)
     if any(len(v) != total for v in per.values()):
         return None
     sig, at = [], 0
     for s in secs:
         rows = []
-        for i in range(s.bars):
+        for i in range(s.printed):
             rows.append(tuple(
                 (_norm(per[n][at + i][1], i == 0), per[n][at + i][2],
                  per[n][at + i][3]) for n in names))
         sig.append(rows)
-        at += s.bars
+        at += s.printed
     return sig
 
 
@@ -380,12 +388,47 @@ def plan(secs, sig):
         for j in range(i + 1, len(secs)):
             if j in used or not secs[j].plain:
                 continue
-            L = 0
-            while (L < min(secs[i].bars, secs[j].bars)
-                   and sig[i][L] == sig[j][L]):
-                L += 1
-            if L >= MIN_DS and (best is None or L > best[3]):
-                best = ('ds', i, j, L)
+            # the run: section by section, as long as each pair plays
+            # the same bars all the way through, then into the last pair
+            # as far as it agrees (an out head of A and B is one D.S.)
+            pairs, ii, jj = [], i, j
+            while (ii < j and jj < len(secs) and ii not in used
+                   and jj not in used and secs[ii].plain
+                   and secs[jj].plain):
+                L = 0
+                while (L < min(secs[ii].bars, secs[jj].bars)
+                       and sig[ii][L] == sig[jj][L]):
+                    L += 1
+                if L == 0 or (pairs and L < MIN_BODY):
+                    # a run carried on into the next section only for a
+                    # bar or two is a To Coda nobody would write
+                    break
+                pairs.append((ii, jj, L))
+                if not (L == secs[ii].bars == secs[jj].bars):
+                    break
+                ii, jj = ii + 1, jj + 1
+            total = sum(p_[2] for p_ in pairs)
+            if total < MIN_DS:
+                continue
+            ie, je, Le = pairs[-1]
+            gone = {f[1] + 1 for f in folds if f[0] == 'repeat'}
+            rest_after = Le < secs[je].bars or any(
+                q not in gone for q in range(je + 1, len(secs)))
+            if rest_after:
+                mode = 'coda'
+            else:
+                # the chart ends on music already played: D.S. al Fine,
+                # unless a section dropped carries words only it can
+                # (the band's ending). Held back for now: the listen
+                # plays the band's ending after the last printed bar,
+                # not at the Fine, so the folded chart would end
+                # differently by ear (2026-12-07, Night Story)
+                if not AL_FINE or any(secs[q].other
+                                      for _a, q, _l in pairs):
+                    continue
+                mode = 'fine'
+            if best is None or total > best[4]:
+                best = ('ds', i, j, pairs, total, mode)
     if best:
         folds.append(best)
     return folds
@@ -449,16 +492,18 @@ def apply(secs, folds, labels_of):
             x.bars = k + ex
         drop.add(i + 1)
         said.append(
-            f"{x.name} and {y.name} were the same for {_bars(k)}: now "
+            f"{x.name} and "
+            + (f"the {y.name} after it" if y.name == x.name else y.name)
+            + f" were the same for {_bars(k)}: now "
             + (f"{x.name}, played twice" if whole else
                f"{x.name} with a repeat, ending 1 its own last "
                f"{_bars(ex)} and ending 2 {y.name}'s last "
                f"{_bars(y.bars - k)}")
             + f" ({_bars(y.bars if whole else k)} fewer)")
     if ds:
-        _kind, i, j, L = ds
-        si, sj = secs[i], secs[j]
-        # the jump leaves from the last bar before sj, after any fold
+        _kind, i, j, pairs, total, mode = ds
+        si = secs[i]
+        # the jump leaves from the last bar before the run, after any fold
         before = j - 1
         while before in drop:
             before -= 1
@@ -467,31 +512,41 @@ def apply(secs, folds, labels_of):
         jumper = secs[before]
         last = (len(jumper.body) + sum(len(e) for e in jumper.endings)
                 if getattr(jumper, 'endings', None) else jumper.bars)
-        jumper.events.append((last, 'd.s. al coda'))
+        ie, je, Le = pairs[-1]
+        se, sj = secs[ie], secs[je]
+        jumper.events.append((last, f'd.s. al {mode}'))
         si.events.append((1, 'segno'))
-        si.events.append((L, 'to coda'))
-        if L == sj.bars:
-            drop.add(j)
-            nxt = j + 1
-            while nxt in drop:
-                nxt += 1
-            if nxt >= len(secs):
-                raise FoldError("nothing is left for the coda")
-            secs[nxt].events.append((1, 'coda'))
+        se.events.append((Le, 'to coda' if mode == 'coda' else 'fine'))
+        for _a, q, _l in pairs[:-1]:
+            drop.add(q)
+        if Le == sj.bars:
+            drop.add(je)
+            if mode == 'coda':
+                nxt = je + 1
+                while nxt in drop:
+                    nxt += 1
+                secs[nxt].events.append((1, 'coda'))
         else:
             sb = chord_bars(sj.chords)
-            sj.chords = join_bars(sb[L:])
-            sj.parts = [(t, [q for q in (move_piece(p, (L + 1, sj.bars), -L)
-                                         for p in ps) if q])
+            sj.chords = join_bars(sb[Le:])
+            sj.parts = [(t, [q for q in (move_piece(p, (Le + 1, sj.bars),
+                                                    -Le) for p in ps) if q])
                         for t, ps in sj.parts]
-            sj.events = [(b - L, e) for b, e in sj.events if b > L]
-            sj.bars -= L
+            sj.events = [(b - Le, e) for b, e in sj.events if b > Le]
+            sj.bars -= Le
             sj.events.append((1, 'coda'))
+        names = [secs[q].name for _a, q, _l in pairs]
+        firsts = [secs[q].name for q, _b, _l in pairs]
         said.append(
-            f"{sj.name} played {si.name}'s first {_bars(L)} again: now a "
-            f"D.S. al Coda at the end of {jumper.name}, the sign at "
-            f"{si.name}, To Coda at its bar {L}"
-            f" ({_bars(L)} fewer)")
+            f"{' and '.join(names)} played {' and '.join(firsts)} again"
+            + ("" if Le == secs[je].bars else
+               f" ({secs[je].name} for its first {_bars(Le)})")
+            + f": now a D.S. al {mode.capitalize()} at the end of "
+            f"{jumper.name}, the sign at {si.name}, "
+            + (f"To Coda at {se.name} bar {Le}" if mode == 'coda'
+               else f"Fine at the end of {se.name}"
+               + ("" if Le == se.bars else f" bar {Le}"))
+            + f" ({_bars(total)} fewer)")
     return [s for n, s in enumerate(secs) if n not in drop], said
 
 
@@ -544,8 +599,8 @@ def _proof_norm(m):
     m = re.sub(r'<sound [^>]*(?:segno|coda|tocoda|dalsegno|dacapo|fine)'
                r'=[^>]*/>', '', m)
     m = re.sub(r'<direction[^>]*>(?:(?!</direction>).)*?(?:<segno|<coda|'
-               r'D\.S\.|To Coda|Coda)(?:(?!</direction>).)*</direction>',
-               '', m, flags=re.S)
+               r'D\.S\.|D\.C\.|To Coda|Coda|>Fine<)'
+               r'(?:(?!</direction>).)*</direction>', '', m, flags=re.S)
     m = re.sub(r'<ending\b[^>]*/>', '', m)
     m = re.sub(r'<repeat\b[^>]*/>', '', m)
     m = re.sub(r'<direction placement="above"><direction-type>'
@@ -603,7 +658,7 @@ def fold(chart_path, write=False, say=print):
             say("Nothing to fold: no two sections play the same bars "
                 "in every part.")
             return 0
-        total = sum(s.bars for s in secs)
+        total = sum(s.printed for s in secs)
         try:
             new_secs, said = apply(secs, folds, None)
         except FoldError as e:
@@ -685,7 +740,7 @@ def hint(chart_path, written):
             whole = k == secs[i].bars == secs[i + 1].bars
             n += secs[i + 1].bars if whole else k
         else:
-            n += f[3]
+            n += f[4]
     return (f"About {n} bars print twice that a repeat or a D.S. would "
             "print once. 'chart <file> fold' says how; 'fold --write' "
             "puts it in the chart.")

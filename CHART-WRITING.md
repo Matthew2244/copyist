@@ -649,14 +649,20 @@ Two sections side by side that play the same bars become one section
 with a repeat, and where they part ways, two endings. A later section
 that plays an earlier one again becomes a D.S. al Coda: the sign where
 it first played, To Coda where they part, and the rest of the chart
-the coda. Two bars only count as the same when every part prints the
+the coda. An out head of more than one section (A, then B) is one
+D.S.: the sign at the first A, To Coda where the out head stops
+matching. Two bars only count as the same when every part prints the
 same bar: notes, kicks, slashes, chords and words. A rehearsal letter
 and a section's label don't count: labels join ("Organ solo 1x, piano
 solo 2x"). Before anything is written, the folded chart is built and
 walked, repeats and D.S. included, and every part has to play exactly
 the bars it played before, in the same order. If one bar is off,
 nothing changes and it says which. A chart that already has a road
-map is left alone.
+map is left alone. The chart's very first bar never takes the sign
+(it carries the key, time and tempo), and a chart that ends on music
+already played still ends written out for now: a D.S. al Fine would
+print, but the listen plays the band's ending after the last printed
+bar, not at the Fine.
 
 The page numbers count the folded page afterwards, so build the
 read-alouds again with it. What The Elder's Said went from 217
