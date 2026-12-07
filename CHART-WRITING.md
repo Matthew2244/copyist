@@ -374,6 +374,19 @@ the PDF so it reads the same on any machine. Add `landscape`,
 `measure numbers` for a number on every bar. One line, every page
 and part agrees.
 
+A page target is one more line in the header:
+
+    pages: 5
+
+Every part then fits on that many pages if it can: the staff comes
+down a step at a time, never under about three quarters of its usual
+size (a 5.4 mm staff, the smallest a part goes), and the build says
+what it did, part by part: "piano: fit on 5 pages (asked 5) with the
+staff at 88% of the usual size, from 8." If the smallest staff still
+runs over, it says that too, and points at the other way down: fold
+the repeats (below, under road maps). `look: staff 2.0` for bigger
+print now reaches Copyist's own pages too, not only MuseScore's.
+
 ## The apps
 
 On the Mac, **Copyist** lives in Applications: a real app over the
@@ -622,6 +635,33 @@ walk (repeats the first time, not after the jump), the read-aloud says
 "the sign. The D.S. comes back to this bar", and the findings read the
 whole walk back in bar numbers so you can check it before anyone plays
 it. Forget the sign and Copyist tells you which one is missing.
+
+### Folding: let Copyist find them
+
+A chart made from a demo reads straight down: every chorus written
+out, the out head written again after the solos. When a build sees
+bars that print twice, it says so, and one command folds them:
+
+    chart song.chart fold            # says what it would do
+    chart song.chart fold --write    # does it; the old chart is kept
+
+Two sections side by side that play the same bars become one section
+with a repeat, and where they part ways, two endings. A later section
+that plays an earlier one again becomes a D.S. al Coda: the sign where
+it first played, To Coda where they part, and the rest of the chart
+the coda. Two bars only count as the same when every part prints the
+same bar: notes, kicks, slashes, chords and words. A rehearsal letter
+and a section's label don't count: labels join ("Organ solo 1x, piano
+solo 2x"). Before anything is written, the folded chart is built and
+walked, repeats and D.S. included, and every part has to play exactly
+the bars it played before, in the same order. If one bar is off,
+nothing changes and it says which. A chart that already has a road
+map is left alone.
+
+The page numbers count the folded page afterwards, so build the
+read-alouds again with it. What The Elder's Said went from 217
+printed bars to 152, and with `pages: 5` the piano part from ten
+pages to five.
 
 ## The tune-level words a working book prints
 

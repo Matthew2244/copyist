@@ -11543,6 +11543,125 @@ section Last Song, 4 bars
               re_.findall(r'<kind[^>]*>[^<]*</kind>', xml))
 
 
+def check_fold_and_fit():
+    """2026-12-07, his teacher's push: "make it 5 pages". Two sections
+    that play the same bars in every part fold into a repeat with
+    endings; an out section that plays an earlier one again becomes a
+    D.S. al Coda; the folded chart walks exactly the bars the written-out
+    one did; and 'pages: N' brings the staff down until a part fits, never
+    under the floor. Synthetic material only."""
+    import tempfile
+    import subprocess
+    import re as re_
+    import chartfold
+    import chartengrave
+    print("\n== folding repeats, fitting pages ==")
+    check("chord lists expand and join back the writer's way",
+          chartfold.chord_bars("C, F x2, G7") == ['C', 'F', 'F', 'G7']
+          and chartfold.join_bars(['C', 'F', 'F', 'G7']) == "C, F x2, G7")
+    check("a hits beat list stays with its hits",
+          chartfold.pieces_of("groove, hits bar 2 on 1, 2+, 4+ push, held")
+          == ['groove', 'hits bar 2 on 1, 2+, 4+ push', 'held'])
+    check("a demo lift moved into ending 2 keeps only its own bars",
+          chartfold.move_piece("from demo bars 40-47 at bar 5", (7, 8), 2)
+          == "from demo bars 42-43 at bar 9"
+          and chartfold.move_piece("hits bar 3 on 1", (7, 8), 2) is None)
+    check("the page target reads from the look's words",
+          chartengrave.look_sizing("jazz, fit 5 pages") == (None, 5)
+          and chartengrave.look_sizing(None) == (None, None))
+    hits = "groove, hits bar 2 on 1, 2+, 4+ push, hits bar 3 on held"
+    chart = f"""title: Fold Test
+key: C
+meter: 4/4
+tempo: 120
+feel: swing
+
+band:
+  piano
+  bass
+
+section Intro, 4 bars
+  chords: C, F, G7, C
+  all: {hits}
+
+section A, 8 bars
+  chords: C, Am7, Dm7, G7, C, A7, Dm7 G7@3, C
+  all: {hits}
+
+section A2, 8 bars
+  chords: C, Am7, Dm7, G7, C, A7, Em7 A7@3, Dm7 G7@3
+  all: {hits}
+
+section B, 8 bars
+  chords: F, F, Fm, Fm, C, A7, D7, G7
+  all: groove, hits bar 4 on 1, 3
+  at bar 5: text "lay out"
+
+section Solos, 8 bars, label "Solos"
+  chords: C, A7, Dm7, G7, C, A7, Dm7, G7
+  all: groove
+
+section B2, 8 bars, label "Out"
+  chords: F, F, Fm, Fm, C, A7, D7, G7
+  all: groove, hits bar 4 on 1, 3
+  at bar 5: text "lay out"
+
+section End, 4 bars
+  chords: C, Ab7, G7, C
+  all: groove
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        cp = os.path.join(tmp, "fold.chart")
+        with open(cp, "w") as fh:
+            fh.write(chart)
+        said = []
+        saved = chartfold.fold(cp, write=True, say=said.append)
+        new = open(cp).read()
+        check("A and A2 fold into one repeat with two endings, B2 into a "
+              "D.S. al Coda", saved == 6 + 8
+              and "section A, 8 bars, repeat 2x" in new
+              and "ending 1, 2 bars: chords: Dm7 G7@3, C" in new
+              and "ending 2, 2 bars: chords: Em7 A7@3, Dm7 G7@3" in new
+              and "section A2" not in new and "section B2" not in new
+              and "at bar 1: segno" in new and "at bar 8: to coda" in new
+              and "d.s. al coda" in new and "at bar 1: coda" in new,
+              (saved, said, new))
+        check("the fold is proved by walking it",
+              any("walks the same" in s_ for s_ in said), said)
+        check("the chart as it was is kept",
+              os.path.exists(os.path.join(tmp, "fold (before fold).chart")))
+        again = []
+        check("a folded chart folds no further",
+              chartfold.fold(cp, say=again.append) == 0, again)
+        # a word in A2's shared bars that A doesn't print: no fold
+        odd = chart.replace('section A2, 8 bars\n',
+                            'section A2, 8 bars\n  at bar 3: text "8vb"\n'
+                            ).replace(
+            'section B2, 8 bars, label "Out"', 'section B2, 8 bars')
+        cp2 = os.path.join(tmp, "odd.chart")
+        with open(cp2, "w") as fh:
+            fh.write(odd.replace('hits bar 4 on 1, 3\n  at bar 5: text '
+                                 '"lay out"\n\nsection End',
+                                 'hits bar 4 on 1\n\nsection End'))
+        none = []
+        check("bars that differ in any part never fold",
+              chartfold.fold(cp2, say=none.append) == 0
+              and "section A2" in open(cp2).read(), none)
+        # the page target: a long chart squeezed to fewer pages
+        long_ = chart.replace("tempo: 120", "tempo: 120\npages: 1")
+        cp3 = os.path.join(tmp, "fit.chart")
+        with open(cp3, "w") as fh:
+            fh.write(long_)
+        here = os.path.dirname(os.path.abspath(__file__))
+        run = subprocess.run([sys.executable, os.path.join(here, "chart.py"),
+                              cp3, "build", "--no-listen", "--exports",
+                              "pages"], capture_output=True, text=True)
+        out = run.stdout + run.stderr
+        check("pages: N is said back for each part",
+              run.returncode == 0 and re_.search(
+                  r"piano: (fit on 1 pages?|\d+ pages, not 1)", out), out[-600:])
+
+
 if __name__ == "__main__":
     print("\ninvariants")
     check_duration_algebra()
@@ -11630,6 +11749,7 @@ if __name__ == "__main__":
     check_lead_sheet_ballad_voicings()
     check_lead_sheet_keys_vamps_lines()
     check_braille_tie_across_inaccord()
+    check_fold_and_fit()
     check_lead_sheet_repeats()
     check_braille_chord_gap()
     check_chord_spelling_by_beat()

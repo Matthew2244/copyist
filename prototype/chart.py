@@ -1068,6 +1068,8 @@ def parse_look(text):
             opts['landscape'] = True
         elif piece == 'measure numbers':
             opts['numbers'] = True
+        elif re.fullmatch(r'fit (?:on )?\d+ pages?', piece):
+            opts['fit'] = int(re.search(r'\d+', piece).group())
         else:
             m = re.match(r'staff ([\d.]+)$', piece)
             if m and 1.0 <= float(m.group(1)) <= 3.0:
@@ -1511,7 +1513,7 @@ def main():
                              'listen', 'braille', 'emboss', 'preview',
                              'new', 'edit',
                              'keys',
-                             'drums',
+                             'drums', 'fold',
                              'b', 'c', 'r', 'p', 'd', 'l', 'n', 'e'],
                     help="build (default): everything; check: compile "
                          "only; read: speak the chart; parts: list the "
@@ -1520,9 +1522,14 @@ def main():
                          "new: interview a starter "
                          "chart into existence; edit: the roadmap "
                          "conversation — describe the tune, Copyist "
-                         "writes the sections. Each has a one-letter "
+                         "writes the sections; fold: print twice-played "
+                         "bars once, as repeats and a D.S. (--write puts "
+                         "it in the chart). Each has a one-letter "
                          "shortcut: b c r p d l n e")
     ap.add_argument('--part', help='with read: one part, e.g. "trumpet 1"')
+    ap.add_argument('--write', action='store_true',
+                    help="with fold: write the folded road map into the "
+                         "chart (the old chart is kept beside it)")
     ap.add_argument('--section', help="with read: just this section")
     ap.add_argument('--outdir', help="where the built files go "
                                      "(default: build, beside the chart)")
@@ -1606,6 +1613,13 @@ def main():
     if args.command == 'keys':
         import chartkeys
         sys.exit(chartkeys.name_keys(args.chart))
+
+    if args.command == 'fold':
+        import chartfold
+        if not os.path.exists(args.chart):
+            sys.exit(f"chart: no file at '{args.chart}'.")
+        chartfold.fold(args.chart, write=args.write, say=say)
+        return
 
     if args.command == 'drums':
         import chartdrums
@@ -1764,6 +1778,13 @@ def main():
             say("broken measure: " + b)
         sys.exit(f"chart: {chartc.n_of(len(bad), 'measure')} do not add up — that is a "
                  "converter bug, not your chart. Report the lines above.")
+    try:
+        import chartfold
+        hint = chartfold.hint(path, written)
+    except Exception:
+        hint = None             # a hint never stops a build
+    if hint:
+        say(hint)
     if chart['header'].get('look'):
         parse_look(chart['header']['look'])   # refuse nonsense in check
     if args.command == 'check':
@@ -1872,6 +1893,15 @@ def main():
     mscore = find_mscore()
 
     look = args.look or chart['header'].get('look') or cfg['look'] or None
+    # 'pages: 5' — the writer's page target for every part: the engraver
+    # brings the staff down until each part fits, and says so
+    want_pages = chart['header'].get('pages')
+    if want_pages:
+        m_ = re.fullmatch(r'(\d+)(?:\s*pages?)?', want_pages.strip())
+        if not m_ or int(m_.group(1)) < 1:
+            sys.exit(f"chart: pages: '{want_pages}' — say how many pages a "
+                     "part may take, like 'pages: 5'")
+        look = ((look + ', ') if look else '') + f"fit {m_.group(1)} pages"
     if args.look:
         parse_look(args.look)                  # refuse nonsense early
     look_style = write_style(look, title_dir) if look else None
@@ -1931,6 +1961,9 @@ def main():
         ok, why = drawn.get(src) or draw(src)
         if ok:
             pages += 1
+            if why:
+                say(os.path.basename(src).replace('.musicxml', '')
+                    .split(' — ')[-1] + ": " + why + ".")
             continue
         if mscore and render(mscore, src, dst, style=look_style):
             pages += 1

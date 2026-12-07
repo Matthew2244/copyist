@@ -310,6 +310,14 @@ function Offer-Teach([string]$p, [string]$log) {
         $opts += 'Name the drum notes - what each note is on your kit' }
     if ($log -like '*has no name yet*') {
         $opts += 'Name the keyswitches - what each unnamed key does' }
+    if ($log -like '*print twice that a repeat*') {
+        $f = Choose-FromList ('Some bars print twice that a repeat or a ' +
+            'D.S. would print once. Fold them into the chart? The old ' +
+            'chart is kept beside it.') @('Fold the repeats', 'Not now')
+        if ($f -eq 'Fold the repeats') {
+            Show-Info (Run-Chart ('"' + $p + '" fold --write'))
+        }
+    }
     if (-not $opts) { return }
     $c = Choose-FromList ('Your demo played notes Copyist could not name ' +
         'yet. Teach it now? It asks one at a time and remembers.') (

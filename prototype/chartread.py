@@ -261,7 +261,7 @@ def section_heading(sec, start=None, form=False):
                         + ", ".join(str(x) for x in lens[:-1])
                         + f" and {lens[-1]} bars")
     else:
-        bits.append(f"{sec['bars']} bars")
+        bits.append(chartc.n_of(sec["bars"], "bar"))
     if sec['feel']:
         bits.append(sec.get('feel_said') or sec['feel'])
     if sec['repeat']:

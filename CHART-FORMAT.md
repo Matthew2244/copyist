@@ -401,6 +401,14 @@ the conversion pipeline.
   starts in the demo's bar 61 prints bar 61 and every part, read-aloud
   and braille file agrees. `from N` starts the page at N. Directives
   inside sections still count from the section's first bar.
+- **`pages: N`** (header, 2026-12-07) is a page target for every
+  part: the engraver lays the part out again with the staff a step
+  smaller (3% a step) until it fits, never under 76% (a 5.4 mm staff),
+  and the build says each part's result. The score keeps its own size.
+  `chart X.chart fold` is the other way down: it finds sections that
+  print the same bars in every part and rewrites them as a repeat with
+  endings, or a D.S. al Coda, proving the fold by walking every part
+  before and after (CHART-WRITING.md, "Folding").
 - **Dynamics come from the expression pedal** unless dictated. CC 11 is
   read per figure: each playing bar's median level maps to p/mp/mf/f/ff
   and a mark prints wherever the level changes. The findings say what was

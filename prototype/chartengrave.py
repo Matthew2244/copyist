@@ -305,6 +305,9 @@ class Pdf:
     def gw(self, name, size):
         return self.music.width(name, size) if self.music else 0
 
+    def page_count(self):
+        return len(self.pages) + (1 if self.buf else 0)
+
     def new_page(self):
         if self.buf:
             self.pages.append("".join(self.buf))
@@ -1052,7 +1055,13 @@ def parse_part(xml, pid):
                     meas['rehearsal'] = rh.group(1)
                 w = re.search(r'<words[^>]*>([^<]+)</words>', t)
                 if w and 'print-object="no"' not in t:
-                    meas['texts'].append((pos, w.group(1)))
+                    if re.search(r'<sound [^>]*(?:tocoda|dalsegno|dacapo|'
+                                 r'fine)=', t):
+                        # a jump is taken at the end of its bar: the
+                        # words sit at the barline the player leaves by
+                        meas.setdefault('jumps', []).append(w.group(1))
+                    else:
+                        meas['texts'].append((pos, w.group(1)))
                 for sg in re.findall(r'<(segno|coda)[\s/>]', t):
                     meas['signs'].append(sg)
                 pd = re.search(r'<pedal [^>]*type="(\w+)"', t)
@@ -1202,7 +1211,7 @@ def parse_part(xml, pid):
     def _plain(meas):
         # only the REPEATING bar must carry nothing of its own
         return not (meas['show'] or meas['rehearsal'] or meas['texts']
-                    or meas['chords'] or meas['dyn'] or meas['wedges']
+                    or meas.get('jumps') or meas['chords'] or meas['dyn'] or meas['wedges']
                     or meas['metronome'] or meas['ending']
                     or meas.get('signs')
                     or meas['multi'] or meas['left'] or meas['right'])
@@ -1450,7 +1459,7 @@ def header_width(meas):
         w += 11 * 0.72 * len(meas['rehearsal']) + 14
     if meas['metronome']:
         w += 2.2 * SP + 8.5 * 0.6 * (len(meas['metronome'][1]) + 4) + 6
-    for _pos, words in meas['texts']:
+    for words in [t for _p, t in meas['texts']] + meas.get('jumps', []):
         w += 8.5 * 0.55 * len(words) + 6
     return w
 
@@ -1749,8 +1758,57 @@ def engrave(xml_path, pdf_path, look=None):
     title = re.search(r'<work-title>([^<]*)</work-title>', xml)
     composer = re.search(r'<creator type="composer">([^<]*)</creator>', xml)
 
-    pdf = Pdf(music=music_font(), faces=text_faces(look))
-    top_y = PAGE_H - MARGIN - TITLE_H
+    size, fit = look_sizing(look)
+    base = size or 1.0
+    pdf = _draw_part(xml, pids, names, measures, look, base)
+    note = None
+    if fit and pdf.page_count() > fit:
+        # the writer asked for N pages: the staff comes down a step at
+        # a time, never under FIT_FLOOR, the music itself untouched
+        want, got, s = fit, pdf.page_count(), base
+        best = pdf
+        while best.page_count() > want and s - FIT_STEP >= FIT_FLOOR - 1e-9:
+            s = round(s - FIT_STEP, 3)
+            best = _draw_part(xml, pids, names,
+                              parse_part(xml, pids[0])[0], look, s)
+        pdf = best
+        if pdf.page_count() <= want:
+            note = (f"fit on {pdf.page_count()} pages (asked {want}) with "
+                    f"the staff at {round(100 * s)}% of the usual size, "
+                    f"from {got}")
+        else:
+            note = (f"{pdf.page_count()} pages, not {want}: the staff is "
+                    f"at its smallest readable size "
+                    f"({round(100 * FIT_FLOOR)}%); fold repeats "
+                    "('chart <file> fold') or cut bars to go further")
+    pdf.save(pdf_path)
+    return True, note
+
+
+FIT_STEP = 0.03
+FIT_FLOOR = 0.76     # a 5.4 mm staff: the smallest a part goes for a page
+                     # target; real books sit near 6 mm, so this is the edge
+
+
+def look_sizing(look):
+    """(staff scale or None, pages wanted or None) from the look's own
+    words: 'staff 1.5' (millimetres of spatium, 1.76 is our usual) and
+    'fit 5 pages'."""
+    words = (look or '').lower()
+    size = None
+    m = re.search(r'\bstaff ([\d.]+)', words)
+    if m:
+        size = max(0.5, min(2.0, float(m.group(1)) / (SP * 25.4 / 72)))
+    m = re.search(r'\bfit (?:on )?(\d+) pages?\b', words)
+    return size, int(m.group(1)) if m else None
+
+
+def _draw_part(xml, pids, names, measures, look, scale=1.0):
+    """One part laid out at a staff size: the whole layout happens on a
+    virtual page 1/scale as big, which the PDF shrinks back to letter."""
+    pdf = Pdf(scale=scale, music=music_font(), faces=text_faces(look))
+    W, H, M = PAGE_W / scale, PAGE_H / scale, MARGIN / scale
+    top_y = H - M - TITLE_H / scale
     first_page = True
 
     # skip the hidden bars a multirest already counts
@@ -1766,14 +1824,14 @@ def engrave(xml_path, pdf_path, look=None):
     # the system head (clef and key) comes off every line's room
     head = 6.5 * SP + abs(seq[0]['state']['fifths'] if seq else 0) \
         * 2 * SP + 2 * SP
-    avail = PAGE_W - 2 * MARGIN - head
+    avail = W - 2 * M - head
     carry = {}
     wedge_run = {}
     systems = [[(seq[i], measure_width(seq[i])) for i in ln]
                for ln in plan_lines(seq, avail,
                                     lambda i: measure_floor(seq[i]))]
 
-    low = title_block(pdf, xml, PAGE_W, PAGE_H, MARGIN)
+    low = title_block(pdf, xml, W, H, M, k=1 / scale)
     y = under_credits(top_y, low)
     if low is not None and systems and any(
             m.get('signs') for m, _ in systems[0]):
@@ -1804,19 +1862,19 @@ def engrave(xml_path, pdf_path, look=None):
         # every verse past the first takes a lyric line of its own,
         # and the system below moves down to make the room
         extra = (verse_count([m for m, _ in system]) - 1) * VERSE_STEP
-        if y - lift - (sph + SYS_GAP + extra) < MARGIN - SYS_GAP:
+        if y - lift - (sph + SYS_GAP + extra) < M - SYS_GAP:
             pdf.new_page()
-            y = PAGE_H - MARGIN - 2 * SP
+            y = H - M - 2 * SP
             first_page = False
         y -= lift
         tops = staff_tops(y, nst, gap)
         if nst > 1:
-            draw_brace(pdf, MARGIN - 2, tops[0], tops[-1] - STAFF)
-            pdf.line(MARGIN, tops[0], MARGIN, tops[-1] - STAFF, w=1.2)
+            draw_brace(pdf, M - 2, tops[0], tops[-1] - STAFF)
+            pdf.line(M, tops[0], M, tops[-1] - STAFF, w=1.2)
         if si == 0:
-            draw_part_name(pdf, MARGIN - (14 if nst > 1 else 4),
+            draw_part_name(pdf, M - (14 if nst > 1 else 4),
                            (tops[0] + tops[-1] - STAFF) / 2 - 3, pname)
-        x = MARGIN
+        x = M
         state = system[0][0]['state']
         xk = x
         for st, stop in enumerate(tops, 1):
@@ -1826,7 +1884,7 @@ def engrave(xml_path, pdf_path, look=None):
                                   state['clefs'].get(st, 'G'),
                                   system[0][0]))
         x = xk
-        room = PAGE_W - MARGIN - x
+        room = W - M - x
         if si == len(systems) - 1:
             # the last system never gapes
             room = min(room, 1.15 * sum(w for _, w in system))
@@ -1834,25 +1892,25 @@ def engrave(xml_path, pdf_path, look=None):
                         [measure_floor(m) for m, _ in system], room)
         # the staff ends at the last barline: on a short last system the
         # lines had run on, empty, to the margin
-        end_x = min(PAGE_W - MARGIN, x + sum(ws))
+        end_x = min(W - M, x + sum(ws))
         for stop in tops:
             for i in range(5):
-                pdf.line(MARGIN, stop - i * SP, end_x, stop - i * SP,
+                pdf.line(M, stop - i * SP, end_x, stop - i * SP,
                          w=0.7)
         for mi, ((meas, _w), w) in enumerate(zip(system, ws)):
             x = draw_measure(pdf, meas, x, tops, w,
                              first_in_system=(mi == 0), carry=carry,
                              wedge_run=wedge_run)
-        drain_ties(pdf, carry, PAGE_W - MARGIN - 0.5 * SP)
+        drain_ties(pdf, carry, W - M - 0.5 * SP)
         if wedge_run.get('open') and wedge_run['open'][0] is not None:
             xw, wk, res = wedge_run['open']
-            draw_wedge(pdf, xw, PAGE_W - MARGIN - 0.5 * SP,
+            draw_wedge(pdf, xw, W - M - 0.5 * SP,
                        tops[-1] - STAFF - 2.6 * SP + 3, wk,
                        open_left=res, open_right=True)
             wedge_run['open'] = (None, wk, True)
         y = tops[-1] - STAFF - SYS_GAP - extra
-    pdf.save(pdf_path)
-    return True, None
+    pdf.new_page()
+    return pdf
 
 
 # ------------------------------------------------------------ the score
@@ -2425,7 +2483,8 @@ def chord_height(meas, top, state):
     words need, counting a tie or slur arc over a high note (Subway
     Psalm trumpet 1, bar 92: 'scene 3' printed through the slur)."""
     y = top + 1.5 * SP
-    words_only = not meas['chords'] and bool(meas['texts'])
+    words_only = not meas['chords'] and bool(meas['texts']
+                                             or meas.get('jumps'))
     if not meas['chords'] and not words_only:
         return y
     for _p, ns, st_, _v in meas['events']:
@@ -2577,6 +2636,11 @@ def draw_measure(pdf, meas, x0, tops, width, first_in_system=False,
         wx = x + frac * (x0 + width - x - 2 * SP)
         pdf.text(max(wx, tx), ty, words, size=8.5, font='HO')
         tx = max(wx, tx) + pdf.tw(words, 8.5, 'HO') + 6
+    for words in meas.get('jumps', ()):
+        jw = pdf.tw(words, 8.5, 'HO')
+        jx = max(tx, x0 + width - 0.6 * SP - jw)
+        pdf.text(jx, ty, words, size=8.5, font='HO')
+        tx = jx + jw + 6
     if wedge_run is not None:
         wedge_run['hx'] = tx
 

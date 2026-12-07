@@ -1226,7 +1226,7 @@ def parse_chart(path):
                                     'demo', 'countin', 'dynamics', 'look',
                                     'lyricist', 'from', 'rev', 'number',
                                     'cues', 'countoff', 'choir',
-                                    'numbering'):
+                                    'numbering', 'pages'):
                 chart['header'][m.group(1)] = m.group(2).strip().strip('"')
                 continue
             fail(f"{loc}: cannot read '{s}'")

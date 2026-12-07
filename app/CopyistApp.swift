@@ -2707,6 +2707,19 @@ struct ResultButtons: View {
                     }
                     .deskButton()
                 }
+                if model.runOutput.contains("print twice that a repeat") {
+                    Button {
+                        model.run("Fold the repeats",
+                                  args: ["fold", "--write"])
+                    } label: {
+                        Label("Fold the repeats",
+                              systemImage: "repeat")
+                    }
+                    .deskButton()
+                    .accessibilityHint("Bars played twice print once, as "
+                                       + "a repeat or a D.S. The old chart "
+                                       + "is kept beside it")
+                }
                 if model.runOutput.contains("has no name yet") {
                     Button {
                         model.startTalk(["keys"])
