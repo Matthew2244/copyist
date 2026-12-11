@@ -303,7 +303,11 @@ def _kicks_said(arg, ps, sec=None):
         if getattr(pat, 'held', False):
             w = "nothing new, the chord held from the bar before"
         else:
-            said = [say_beat(b) for b in pat]
+            said = [say_beat(b)
+                    + (" short" if b in getattr(pat, 'short', ()) else "")
+                    + (" accented" if b in getattr(pat, 'accent', ())
+                       else "")
+                    for b in pat]
             w = "kicks on " + (", ".join(said[:-1]) + " and "
                                + said[-1] if len(said) > 1
                                else said[0] if said else "nothing")

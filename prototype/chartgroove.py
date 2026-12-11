@@ -2716,10 +2716,12 @@ def _bass(bar, state, sec, off, absbar, feel, chords):
         return midi
 
     if state.get('hits') is not None:
+        acc = getattr(state['hits'], 'accent', ())
         for b in state['hits']:
             c = _chord_at(chords, b)
             prev = put(int(round((b - 1) * beat)), beat // 2,
-                       _near(_bass_pc(c), prev))
+                       _near(_bass_pc(c), prev),
+                       vel=110 if b in acc else None)
         return
     if _new_style(feel, bar):
         _styled_bass(bar, state, sec, off, absbar, chords,
@@ -2978,9 +2980,12 @@ def _comp(bar, state, absbar, feel, chords, sound_id, heat=None):
             bar.add(at, ticks, ('p', n, vel))
 
     if state.get('hits') is not None:
+        acc = getattr(state['hits'], 'accent', ())
         for b in state['hits']:
+            # an accented hit is always played, and leaned on
             put(int(round((b - 1) * beat)), beat // 2,
-                voicing(_chord_at(chords, b)))
+                voicing(_chord_at(chords, b)),
+                vel=112 if b in acc else None, may_rest=b not in acc)
         return
     ns = _new_style(feel, bar)
     pianist = ('piano' in s or 'keyboard' in s) and 'organ' not in s
@@ -3253,6 +3258,10 @@ def realize(kind, arg, sound_id, clef, staves, fifths, sec, off,
             hs = state['hits']
             moved = type(hs)(1 + (h - 1) * f for h in hs)
             moved.__dict__.update(getattr(hs, '__dict__', {}))  # push
+            for k_ in ('short', 'accent'):
+                if k_ in moved.__dict__:
+                    setattr(moved, k_, {1 + (h - 1) * f
+                                        for h in getattr(hs, k_)})
             state['hits'] = moved
     if role is None:
         # a horn with kicks: the kicks play, a push held over the

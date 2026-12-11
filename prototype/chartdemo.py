@@ -1657,10 +1657,16 @@ def resolve_range(demo, track_name, bar_lo, bar_hi, at_bar, *,
         if not (split or grand):
             staves_out = None              # nothing polyphonic: flat path
         else:
-            if short and staves_out[0]['voices'][0]:
-                tl = staves_out[0]['voices'][0]
-                s, e, ps = tl[-1]
-                tl[-1] = (s, min(e, s + DIV // 2), ps)
+            # short is the last chord's, in both hands: the left hand
+            # had kept ringing under a short right hand (What The
+            # Elder's Said bar 142, 2026-12-11)
+            lasts = [st['voices'][0][-1][0] for st in staves_out
+                     if st['voices'] and st['voices'][0]]
+            for st in staves_out if short and lasts else ():
+                tl = st['voices'][0] if st['voices'] else []
+                if tl and tl[-1][0] == max(lasts):
+                    s, e, ps = tl[-1]
+                    tl[-1] = (s, min(e, s + DIV // 2), ps)
             pbars = sorted({at_bar + spoken_shift + s // bar_ticks
                             for st in staves_out
                             for v in st['voices'][1:]
@@ -1959,6 +1965,10 @@ def render_range(res, fifths_written, transpose_to_written, fall,
     res['_trem_of'] = trem_of
     last_artic = ('falloff' if fall else 'doit' if doit else
                   'staccato' if short else None)
+    if res.get('accent_last'):
+        # `accent last`: the writer's accent on the line's last attack,
+        # beside whatever else ends it (short: accent and staccato)
+        last_artic = 'accent' + (f' {last_artic}' if last_artic else '')
     bends = bend_indices(res, scoops)
     _SHOW_BEATS[0] = res.get('pulse_div', DIV) == DIV
     # a fall or doit placed on a note is an ending bend: it rides the
@@ -2143,6 +2153,12 @@ def _render_voices(res, table, transpose, every, last_artic):
     staves = res['staves']
     nbars = n_units // bar_ticks
     two_staves = len(staves) > 1
+    # a short or accented last chord is marked in every hand that
+    # strikes it; a fall or doit stays the top line's
+    last_on = max((st['voices'][0][-1][0] for st in staves
+                   if st['voices'] and st['voices'][0]), default=None)
+    both_hands = bool(last_artic) and \
+        set(last_artic.split()) <= {'accent', 'staccato'}
     chunks = []                            # ({bar: [str]}, covered_bars)
     for st in staves:
         staff_no = st['staff'] if two_staves else 0
@@ -2165,7 +2181,9 @@ def _render_voices(res, table, transpose, every, last_artic):
                               voice=voice_no, staff=staff_no)
                     is_last = ti == len(tl) - 1
                     _emit(outd, at_bar, s, e, ps, table, grids,
-                          ((last_artic if is_last and st['staff'] == 1
+                          ((last_artic if is_last and (
+                              st['staff'] == 1 or (both_hands
+                                                   and s == last_on))
                             else None) or every),
                           transpose, bar=bar_ticks,
                           voice=voice_no, staff=staff_no,
@@ -2563,9 +2581,10 @@ def _emit(out, at_bar, start, end, pitches, table, grids, artic, transpose,
                     # note's release
                     arts.append(f'<{accent}/>')
                 if artic and plast and ni == len(pitches) - 1:
-                    arts.append('<doit line-length="short"/>'
-                                if artic == 'doit-short' else
-                                f'<{artic}/>')
+                    # one word or several ('accent staccato')
+                    arts += ['<doit line-length="short"/>'
+                             if a == 'doit-short' else f'<{a}/>'
+                             for a in artic.split()]
                 if drums and strokes.get(p) == 'choke':
                     arts.append('<breath-mark/>')   # the choke comma
                 elif start in _BREATHS and plast and \
@@ -2643,7 +2662,9 @@ def _emit_ftrem(out, at_bar, pieces, grids, bar, main, trill, table,
                 + ('start' if k == 0 else 'stop') + '">3</tremolo>'
                 '</ornaments>']
         if artic and k == 1:
-            nots.append(f'<articulations><{artic}/></articulations>')
+            nots.append('<articulations>'
+                        + ''.join(f'<{a}/>' for a in artic.split())
+                        + '</articulations>')
         lines.append('        <notations>' + ''.join(nots)
                      + '</notations>')
         if k == 0:
@@ -2794,7 +2815,8 @@ def _say_dur(ticks):
 
 def _say_tl(tl, table, at_bar, bar_ticks, pulse, bends,
             fall=False, doit=False, short=False, slurs=(), ghosts=(),
-            lyrics=None, orn=None, verses=None, accents=None):
+            lyrics=None, orn=None, verses=None, accents=None,
+            accent_last=False):
     """One voice's timeline -> {abs_bar: [clauses]} — the run-grouping
     prose, shared by the flat path and each voice of a polyphonic part.
     `verses` lists the later verses' tokens: a note sung in them says
@@ -2885,6 +2907,8 @@ def _say_tl(tl, table, at_bar, bar_ticks, pulse, bends,
                 clauses[-1] += ", with a doit up off the end"
             elif short:
                 clauses[-1] += ", short"
+            if accent_last:
+                clauses[-1] += ", accented"
         i = j + 1
     return out
 
@@ -2981,6 +3005,13 @@ def say_range(res, concert_fifths, fall=False, findings=None, short=False,
                 label = (hand + (', held underneath' if vi else '')
                          if two else ('held underneath' if vi else ''))
                 first = st['staff'] == 1 and vi == 0
+                # short and accented are the last chord's, every hand
+                # that strikes it (the page marks both)
+                last_on = max((s_['voices'][0][-1][0]
+                               for s_ in res['staves']
+                               if s_['voices'] and s_['voices'][0]),
+                              default=None)
+                mark = first or (vi == 0 and tl[-1][0] == last_on)
                 runs = st.get('slurs', [[]])[vi] \
                     if vi < len(st.get('slurs', ())) else []
                 gset = st.get('ghosts', [set()])[vi] \
@@ -2988,8 +3019,9 @@ def say_range(res, concert_fifths, fall=False, findings=None, short=False,
                 ordered.append((label, _say_tl(
                     tl, table, at_bar, bar_ticks, pulse,
                     bends if first else {},
-                    fall and first, doit and first, short and first,
-                    slurs=runs, ghosts=gset, orn=orn)))
+                    fall and first, doit and first, short and mark,
+                    slurs=runs, ghosts=gset, orn=orn,
+                    accent_last=bool(res.get('accent_last')) and mark)))
         out = {}
         for label, by_bar in ordered:
             for bar, clauses in by_bar.items():
@@ -3010,6 +3042,7 @@ def say_range(res, concert_fifths, fall=False, findings=None, short=False,
                   slurs=res.get('slurs', ()),
                   ghosts=res.get('ghosts', ()),
                   accents=res.get('accents'),
+                  accent_last=bool(res.get('accent_last')),
                   lyrics=res.get('lyrics'), orn=orn,
                   verses=[t for _v, t in sorted(
                       (res.get('verses') or {}).items())])

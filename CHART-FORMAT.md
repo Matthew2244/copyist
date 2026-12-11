@@ -378,7 +378,9 @@ the conversion pipeline.
 - **Articulation is authorship too**: `fall` (falloff on the last note),
   `short` (staccato on the last note, and its printed length caps at an
   eighth — a note the writer calls short prints short whatever the demo's
-  gate held), `marcato` (the housetop on every note — "short and fat"),
+  gate held; on a grand staff, every hand that strikes the last chord),
+  `accent last` (an accent on the line's last attack, beside `short` or
+  alone), `marcato` (the housetop on every note — "short and fat"),
   and the jazz bend set — `scoop` (in from below), `plop` (in from
   above), `doit` (up off the end), `fall` (down off the end) — placed
   with `first` / `last` / `bar N beat B`; place by the demo's own
@@ -512,7 +514,7 @@ drummer's.
   | `groove "half-time funk"` | the same, with the words above the first bar |
   | `figure <name> [at bar N]` | the notated figure, from that section-relative bar (default 1) |
   | `as engraved bars A-B [at bar N]` | each targeted part's own bars A–B of the `source:` score, exact |
-  | `hits on 1, 2+, 4` | rhythmic-slash kicks on those beats (bar prefix: `hits bar 3 on 2+, 4`); a last hit followed by `push` (`hits bar 1 on 1, 4+ push`) is held over the barline, tied into the next bar until its first hit. A last hit followed by `stop` (`hits bar 6 on 1+, 2, 2+, 3 stop`) is a break: that hit is cut to an eighth, the bar rests from there, and any no-chord (`nc`) bars after it rest too, until the next chord comes in. A hit too long for one note value is tied, never re-struck |
+  | `hits on 1, 2+, 4` | rhythmic-slash kicks on those beats (bar prefix: `hits bar 3 on 2+, 4`); a last hit followed by `push` (`hits bar 1 on 1, 4+ push`) is held over the barline, tied into the next bar until its first hit. A last hit followed by `stop` (`hits bar 6 on 1+, 2, 2+, 3 stop`) is a break: that hit is cut to an eighth, the bar rests from there, and any no-chord (`nc`) bars after it rest too, until the next chord comes in. A hit too long for one note value is tied, never re-struck. A word after a beat marks that hit (2026-12-11): `short` (or `staccato`) prints it with a staccato, a quarter on the beat and an eighth off it, rests after; `accent` (or `accented`, `>`) puts an accent on it: `hits bar 1 on 2 short, 3+ short, 4+ accent push` is the short, short, long approach. A time slash prints with no stem; only a kick wears one, and a half or whole kick is a hollow slash |
   | `solo` / `solo open` | slashes under the solo changes, "Solo" / "solos (open)" printed — a soloist reads slashes, never empty bars (2026-09-21); notated material on the same part still wins its bars |
   | `backgrounds, on cue` | the figure marked "backgrounds on cue" |
   | `tacet` | whole-section multirest in the part |

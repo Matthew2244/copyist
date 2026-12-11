@@ -2863,6 +2863,8 @@ class Beats(list):
     push = False
     held = False
     stop = False
+    short = frozenset()     # hits marked short: staccato, cut short
+    accent = frozenset()    # hits marked with an accent
 
 
 def push_ties(hmap, bar, nbars):
@@ -3035,16 +3037,39 @@ def hits_bar(pattern, div, clef, staves, fifths, meter=(4, 4),
         else:
             for ln in _c.emit_rest(positions[0], div, 1, 1):
                 out.append(ln)
+    shorts = {int(round((b - 1) * pulse))
+              for b in getattr(pattern, 'short', ())}
+    accents = {int(round((b - 1) * pulse))
+               for b in getattr(pattern, 'accent', ())}
     for i, pos in enumerate(positions):
         end = positions[i + 1] if i + 1 < len(positions) else pulse * num
         if i + 1 == len(positions) and getattr(pattern, 'stop', False) \
                 and not push:
             end = min(end, pos + div // 2)
+        if pos in shorts and not (i + 1 == len(positions) and push):
+            # a short hit: a staccato quarter on the beat, an eighth off
+            # it, then rests to the next hit
+            end = min(end, pos + (pulse if pos % pulse == 0
+                                  else pulse // 2))
         spans.append((pos, end, False))
+
+    def rests(a, b):
+        # the first rest to the beat so the beat shows
+        to_beat = min((-a) % pulse, b - a)
+        for chunk in ([to_beat] if to_beat else []) + \
+                ([b - a - to_beat] if b - a - to_beat > 0 else []):
+            for ln in _c.emit_rest(chunk, div, 1, 1):
+                out.append(ln)
     tail = pulse * num - spans[-1][1] if spans else 0
     for si, (pos, end, held) in enumerate(spans):
+        if si and spans[si - 1][1] < pos:
+            rests(spans[si - 1][1], pos)
         pieces = _c.decompose(end - pos, div)
         last_span = si == len(spans) - 1
+        arts = [] if held else \
+            (['accent'] if pos in accents else []) + \
+            (['staccato'] if pos in shorts and pos + pulse >= end
+             and not (last_span and push) else [])
         for pi, (plen, ptype, dots) in enumerate(pieces):
             t_stop = pi > 0 or held
             t_start = pi < len(pieces) - 1 or (last_span and push)
@@ -3070,10 +3095,14 @@ def hits_bar(pattern, div, clef, staves, fifths, meter=(4, 4),
             out.append('        <notehead>slash</notehead>')
             if staves > 1:
                 out.append('        <staff>1</staff>')
-            if t_stop or t_start:
+            a_ = arts if pi == 0 else []
+            if t_stop or t_start or a_:
                 out.append('        <notations>'
                            + ('<tied type="stop"/>' if t_stop else '')
                            + ('<tied type="start"/>' if t_start else '')
+                           + ('<articulations>' + ''.join(
+                               f'<{a}/>' for a in a_)
+                              + '</articulations>' if a_ else '')
                            + '</notations>')
             out.append('      </note>')
     if tail > 0:
@@ -3740,6 +3769,7 @@ def resolve_demo(chart, plans, band, labels, chart_path, findings,
                         fifths=key_at(chart.get('keys')
                                       or [(1, (fifths, mode))],
                                       fig_lo)[0])
+                    res['accent_last'] = ref.get('accent_last', False)
                     if ref.get('legato'):
                         res['slurs'] = chartdemo._slur_runs(
                             res['timeline'], rawmap)
@@ -3834,6 +3864,7 @@ def resolve_demo(chart, plans, band, labels, chart_path, findings,
                 # bell player reads one voice, whatever the heads
                 res['kit'] = canonical_instrument(b['instrument']) in (
                     'drums', 'percussion')
+                res['accent_last'] = ref.get('accent_last', False)
                 chartdemo.attach_lyrics(
                     res, ref.get('lyrics') or ref.get('fig_lyrics'),
                     l, ref['loc'], findings, verses=ref_verses(ref))
@@ -4498,6 +4529,7 @@ def build_plans(chart, band, groups, labels):
             explode_src = None
             soli_src = None
             demo_refs, fall, quant, short = [], False, None, False
+            accent_last = False
             legato, ghost, accents = False, False, False
             ring_on = False
             no_trills = False
@@ -4519,7 +4551,9 @@ def build_plans(chart, band, groups, labels):
             for p in raw_pieces:
                 if (pieces_merged
                         and pieces_merged[-1].startswith('hits')
-                        and re.fullmatch(r'(?:[\d.+]+|and-of-\d+)'
+                        and re.fullmatch(r'(?:[\d.+]+[ea]?|and-of-\d+)'
+                                         r'(?: (?:short|staccato|accent'
+                                         r'|accented|>))*'
                                          r'(?: push(?:ed)?| stop| break'
                                          r'| cut)?', p)):
                     pieces_merged[-1] += ' ' + p
@@ -4623,8 +4657,19 @@ def build_plans(chart, band, groups, labels):
                     if stopped:
                         toks = toks[:-1]
                     held = toks == ['held']
-                    beats = Beats(() if held else
-                                  (parse_beat(t) for t in toks))
+                    # a word after a beat marks that hit: '2 short, 3+
+                    # short, 4+ accent push' (2026-12-11)
+                    got, short_, accent_ = [], set(), set()
+                    for t in ([] if held else toks):
+                        t = t.rstrip(',')
+                        if t in ('short', 'staccato') and got:
+                            short_.add(got[-1])
+                        elif t in ('accent', 'accented', '>') and got:
+                            accent_.add(got[-1])
+                        else:
+                            got.append(parse_beat(t))
+                    beats = Beats(got)
+                    beats.short, beats.accent = short_, accent_
                     beats.push, beats.held = pushed, held
                     beats.stop = stopped and not pushed
                     hits_map[int(m.group(1)) if m.group(1) else None] = \
@@ -4689,6 +4734,12 @@ def build_plans(chart, band, groups, labels):
                     continue
                 if piece == 'short':
                     short = True
+                    continue
+                if piece in ('accent last', 'last accented',
+                             'accent the last note', 'accent the last'):
+                    # the line's last attack accented, beside `short`
+                    # or alone (2026-12-11)
+                    accent_last = True
                     continue
                 if piece in ('legato', 'slurred'):
                     legato = True
@@ -5067,6 +5118,7 @@ def build_plans(chart, band, groups, labels):
                     plan['overlays'][l].append(dict(ref, fall=fall,
                                                     quant=quant,
                                                     short=short,
+                                                    accent_last=accent_last,
                                                     legato=legato,
                                                     held=ring_on,
                                                     ghost=ghost,

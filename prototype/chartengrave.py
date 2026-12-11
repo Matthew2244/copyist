@@ -527,7 +527,7 @@ def head_half(pdf, scale=1.0, kind='black'):
     dots and a second's flipped head all measure from it: Leland's head
     is half as wide as the fallback oval, and stems spaced for the oval
     floated off Leland's heads (his Fresh Air part, 2026-10-28)."""
-    if kind == 'slash':
+    if kind in ('slash', 'slash-open'):
         return 0.9 * SP * scale
     w = pdf.gw('blackHead', 4 * SP * scale) if pdf.music else 0
     return w / 2 if w else 1.28 * SP * scale
@@ -537,7 +537,7 @@ def notehead(pdf, x, y, kind='black', scale=1.0, parens=False):
     """An oval head — Leland's when the font is here, our bezier when
     not; a parallelogram for slashes either way."""
     rx, ry = 1.28 * SP * scale, 0.92 * SP * scale
-    if kind != 'slash' and pdf.music:
+    if kind not in ('slash', 'slash-open') and pdf.music:
         name = {'black': 'blackHead', 'half': 'halfHead',
                 'whole': 'wholeHead', 'x': 'xHead',
                 'circle-x': 'circleXHead', 'diamond': 'diamondHead',
@@ -556,10 +556,13 @@ def notehead(pdf, x, y, kind='black', scale=1.0, parens=False):
             return
     if kind in ('open', 'half', 'whole'):
         kind = 'open'
-    if kind == 'slash':
+    if kind in ('slash', 'slash-open'):
+        # a half or whole slash is hollow, the way a half's head is:
+        # filled, a half-note kick read as a quarter (2026-12-11)
         s = SP * scale
         pdf.poly([(x - 0.9 * s, y - s), (x + 0.35 * s, y + s),
-                  (x + 0.9 * s, y + s), (x - 0.35 * s, y - s)], fill=True)
+                  (x + 0.9 * s, y + s), (x - 0.35 * s, y - s)],
+                 fill=kind == 'slash', w=1.2 * scale)
         return
     tilt = 0.35 * ry
     segs = [(x - rx, y - tilt),
@@ -1635,7 +1638,8 @@ def plan_lines(seq, avail, floor_of=None, rows=None, per_line=LINE_BARS):
     """Bars -> lines (lists of indexes into seq), four a line counted
     from each section start. A group that cannot fit even squeezed to
     its floors halves (two and two, never three and one); a section's
-    single odd bar joins its last line when the five still fit."""
+    single odd bar joins its last line when the five still fit, and
+    otherwise the last two lines share them three and two."""
     floor_of = floor_of or (lambda i: measure_floor(seq[i]))
     rows = rows or [seq]
 
@@ -1679,6 +1683,11 @@ def plan_lines(seq, avail, floor_of=None, rows=None, per_line=LINE_BARS):
         if len(chunks) > 1 and len(chunks[-1]) == 1 \
                 and fits(chunks[-2] + chunks[-1]):
             chunks[-2:] = [chunks[-2] + chunks[-1]]
+        elif len(chunks) > 1 and len(chunks[-1]) == 1 \
+                and len(chunks[-2]) >= 3:
+            # five won't fit: three and two, never a bar alone on its
+            # line (What The Elder's Said's last bar, 2026-12-11)
+            chunks[-2:] = [chunks[-2][:-1], chunks[-2][-1:] + chunks[-1]]
         for c in chunks:
             lines.extend(split(c))
     for ln in lines:
@@ -3139,7 +3148,9 @@ def draw_stream(pdf, events, top, clef, beat_len, xat, x0, width,
             draw_graces(pdf, n0, (ax if acc_drawn
                                   else cx - 1.4 * SP) - GRACE_STEP * 0.6,
                         top, clef)
-        head = ('slash' if n0.slash else DUR_HEADS.get(n0.ntype, 'black'))
+        head = (('slash-open' if n0.ntype in ('half', 'whole')
+                 else 'slash') if n0.slash
+                else DUR_HEADS.get(n0.ntype, 'black'))
         for i, (n, yy) in enumerate(zip(notes, ys)):
             dx = dxs[i]
             h = head
@@ -3155,7 +3166,12 @@ def draw_stream(pdf, events, top, clef, beat_len, xat, x0, width,
                                        else 0.5 * SP))
             dot_x += 3.4
         stem_x = cx + (half - 0.55 * scale) * (1 if up else -1)
-        if n0.ntype != 'whole':
+        # a time slash has no stem (the part says <stem>none</stem>);
+        # only a kick, rhythm to play, wears one. Every slash had been
+        # drawn stemmed (Matthew, 2026-12-11: "no stems ... just
+        # slashes")
+        stemless = n0.slash and not n0.kick
+        if n0.ntype != 'whole' and not stemless:
             lo, hi = min(ys), max(ys)
             tip = (hi + 3.4 * SP * scale) if up else (lo - 3.4 * SP * scale)
             corner = 0.9 * SP * scale if n0.slash else 0
@@ -3163,7 +3179,7 @@ def draw_stream(pdf, events, top, clef, beat_len, xat, x0, width,
                      tip, w=1.1 * scale)
         else:
             tip = max(ys) if up else min(ys)
-        nflags = FLAGS.get(n0.ntype, 0)
+        nflags = 0 if stemless else FLAGS.get(n0.ntype, 0)
         if nflags:
             same_beat = [e for e in events
                          if group_of(e[0]) == group_of(pos)

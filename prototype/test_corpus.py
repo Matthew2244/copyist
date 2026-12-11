@@ -11543,6 +11543,87 @@ section Last Song, 4 bars
               re_.findall(r'<kind[^>]*>[^<]*</kind>', xml))
 
 
+def check_marked_hits_and_stemless_slashes():
+    """2026-12-11, his notes on What The Elder's Said: the approach
+    'short, short, long with an accent' (per-hit words in a hits list),
+    a written line's last chord short and accented in both hands, time
+    slashes with no stems, a half-note kick hollow, and a bar never
+    alone on the last line. Synthetic material only."""
+    import tempfile
+    import subprocess
+    import re as re_
+    import chartc
+    import chartengrave
+    print("\n== marked hits, stemless slashes ==")
+    b = chartc.Beats([2.0, 3.5, 4.5])
+    b.short, b.accent, b.push = {2.0, 3.5}, {4.5}, True
+    x = chartc.hits_bar(b, 24, 'G', 1, 0, tie_out=True)
+    kinds = re_.findall(r'<(rest|pitch)\b', x)
+    types = re_.findall(r'<type>(\w+)</type>', x)
+    check("short hits print a quarter on the beat and an eighth off it, "
+          "rests between",
+          kinds == ['rest', 'pitch', 'rest', 'pitch', 'rest', 'pitch']
+          and types == ['quarter', 'quarter', 'eighth', 'eighth',
+                        'eighth', 'eighth'], (kinds, types))
+    check("two staccatos and one accent, the accent on the pushed hit",
+          x.count('<staccato/>') == 2 and x.count('<accent/>') == 1
+          and x.index('<accent/>') > x.rindex('<staccato/>')
+          and '<tied type="start"/>' in x[x.index('<accent/>') - 300:],
+          x)
+    tmp = tempfile.mkdtemp()
+    chart = """title: Marks Test
+key: C
+meter: 4/4
+tempo: 120
+
+band:
+  piano
+
+section A, 3 bars
+  chords: C F@4+, F, C
+  piano: hits bar 1 on 2 short, 3+ short, 4+ accent push, hits bar 2 on held, hits bar 3 on 1
+"""
+    path = os.path.join(tmp, "Marks Test.chart")
+    with open(path, "w") as f:
+        f.write(chart)
+    r = subprocess.run([sys.executable, os.path.join(HERE, "chart.py"),
+                        path, "build", "--no-listen", "--no-pages"],
+                       capture_output=True, text=True)
+    xml = ""
+    bdir = os.path.join(tmp, "build")
+    for fn in (os.listdir(bdir) if os.path.isdir(bdir) else []):
+        if fn.endswith("piano.musicxml"):
+            xml = open(os.path.join(bdir, fn)).read()
+    check("the words after each beat reach the page", r.returncode == 0
+          and xml.count('<staccato/>') == 2 and xml.count('<accent/>') == 1,
+          r.stdout[-400:] + r.stderr[-400:])
+    said = ""
+    for fn in os.listdir(tmp):
+        if fn.endswith("read aloud.txt") and "piano" in fn:
+            said = open(os.path.join(tmp, fn)).read()
+    check("the read-aloud says short and accented",
+          "beat 2 short" in said and "the and of 4 accented" in said,
+          said[:600])
+    # the page: a time slash has no stem, a kick does
+    src = open(os.path.join(HERE, "chartengrave.py")).read()
+    check("the engraver draws no stem on a time slash",
+          "stemless = n0.slash and not n0.kick" in src
+          and "not stemless" in src)
+    check("a half or whole slash is hollow",
+          "'slash-open' if n0.ntype in ('half', 'whole')" in src)
+
+    def bar(reh=None):
+        return {'rehearsal': reh, 'show': set(), 'chords': [],
+                'multi': False, 'len': 4}
+    seq = [bar('A')] + [bar() for _ in range(8)]
+    lines = chartengrave.plan_lines(seq, 100, floor_of=lambda i: 23.0)
+    check("nine bars where five won't fit: 4, 3 and 2, no bar alone",
+          [len(ln) for ln in lines] == [4, 3, 2], lines)
+    lines = chartengrave.plan_lines(seq, 100, floor_of=lambda i: 20.0)
+    check("nine bars where five fit: 4 and 5",
+          [len(ln) for ln in lines] == [4, 5], lines)
+
+
 def check_fold_and_fit():
     """2026-12-07, his teacher's push: "make it 5 pages". Two sections
     that play the same bars in every part fold into a repeat with
@@ -11840,6 +11921,7 @@ if __name__ == "__main__":
     check_lead_sheet_keys_vamps_lines()
     check_braille_tie_across_inaccord()
     check_fold_and_fit()
+    check_marked_hits_and_stemless_slashes()
     check_lead_sheet_repeats()
     check_braille_chord_gap()
     check_chord_spelling_by_beat()
