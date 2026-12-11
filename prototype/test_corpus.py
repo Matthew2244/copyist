@@ -11612,6 +11612,19 @@ section A, 3 bars
     check("a half or whole slash is hollow",
           "'slash-open' if n0.ntype in ('half', 'whole')" in src)
 
+    c = chartc.Beats([1.0, 3.0])
+    c.cuts = {2.5, 4.5}
+    x = chartc.hits_bar(c, 24, 'G', 1, 0)
+    check("'2+ rest' stops the ringing hit: dotted quarter, eighth rest",
+          re_.findall(r'<(rest|pitch)\b', x) == ['pitch', 'rest', 'pitch',
+                                                  'rest']
+          and x.count('<dot/>') == 2, x)
+    import chartnew
+    check("a General MIDI name cut to eight letters still names it",
+          chartnew.guess_instrument("Vibraphon") == "vibraphone"
+          and chartnew.guess_instrument("Glockensp") == "glockenspiel"
+          and chartnew.guess_instrument("Warm") == "")
+
     def bar(reh=None):
         return {'rehearsal': reh, 'show': set(), 'chords': [],
                 'multi': False, 'len': 4}

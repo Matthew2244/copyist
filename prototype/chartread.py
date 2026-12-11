@@ -311,6 +311,9 @@ def _kicks_said(arg, ps, sec=None):
             w = "kicks on " + (", ".join(said[:-1]) + " and "
                                + said[-1] if len(said) > 1
                                else said[0] if said else "nothing")
+        if getattr(pat, 'cuts', ()):
+            w += ", rests from " + " and ".join(
+                say_beat(c) for c in sorted(pat.cuts))
         if getattr(pat, 'stop', False):
             w += ", the last one short, then stop"
         if getattr(pat, 'push', False):

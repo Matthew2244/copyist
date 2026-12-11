@@ -2865,6 +2865,7 @@ class Beats(list):
     stop = False
     short = frozenset()     # hits marked short: staccato, cut short
     accent = frozenset()    # hits marked with an accent
+    cuts = frozenset()      # beats where the ringing chord stops: rests
 
 
 def push_ties(hmap, bar, nbars):
@@ -3046,6 +3047,11 @@ def hits_bar(pattern, div, clef, staves, fifths, meter=(4, 4),
         if i + 1 == len(positions) and getattr(pattern, 'stop', False) \
                 and not push:
             end = min(end, pos + div // 2)
+        cut = [c for c in (int(round((b - 1) * pulse))
+                           for b in getattr(pattern, 'cuts', ()))
+               if pos < c < end]
+        if cut and not (i + 1 == len(positions) and push):
+            end = min(cut)
         if pos in shorts and not (i + 1 == len(positions) and push):
             # a short hit: a staccato quarter on the beat, an eighth off
             # it, then rests to the next hit
@@ -4553,7 +4559,7 @@ def build_plans(chart, band, groups, labels):
                         and pieces_merged[-1].startswith('hits')
                         and re.fullmatch(r'(?:[\d.+]+[ea]?|and-of-\d+)'
                                          r'(?: (?:short|staccato|accent'
-                                         r'|accented|>))*'
+                                         r'|accented|>|rest))*'
                                          r'(?: push(?:ed)?| stop| break'
                                          r'| cut)?', p)):
                     pieces_merged[-1] += ' ' + p
@@ -4659,10 +4665,14 @@ def build_plans(chart, band, groups, labels):
                     held = toks == ['held']
                     # a word after a beat marks that hit: '2 short, 3+
                     # short, 4+ accent push' (2026-12-11)
-                    got, short_, accent_ = [], set(), set()
+                    got, short_, accent_, cuts = [], set(), set(), set()
                     for t in ([] if held else toks):
                         t = t.rstrip(',')
-                        if t in ('short', 'staccato') and got:
+                        if t == 'rest' and got:
+                            # '2+ rest': the chord stops there, a rest
+                            # on the page, nothing struck (2026-12-11)
+                            cuts.add(got.pop())
+                        elif t in ('short', 'staccato') and got:
                             short_.add(got[-1])
                         elif t in ('accent', 'accented', '>') and got:
                             accent_.add(got[-1])
@@ -4670,6 +4680,7 @@ def build_plans(chart, band, groups, labels):
                             got.append(parse_beat(t))
                     beats = Beats(got)
                     beats.short, beats.accent = short_, accent_
+                    beats.cuts = cuts
                     beats.push, beats.held = pushed, held
                     beats.stop = stopped and not pushed
                     hits_map[int(m.group(1)) if m.group(1) else None] = \

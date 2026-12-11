@@ -163,6 +163,18 @@ def guess_instrument(track_name, file_name="", notes=()):
         for pat, inst in PLUGIN_HINTS:
             if re.search(pat, low):
                 return inst
+        # an old file's name cut to eight letters: "Vibraphon",
+        # "Marimba " — the start of a General MIDI name, five letters
+        # or more, is that instrument (2026-12-11, IE4CHAN.MID's
+        # vibraphone had come out a piano)
+        import instruments
+        for w in re.findall(r"[a-z]{5,}", low):
+            for spec in instruments.GM.values():
+                gm = spec[0].lower()
+                if gm != w and gm.startswith(w):
+                    got = track_instrument(spec[0])
+                    if got:
+                        return got
         # the file's last words: "my tune trumpet.mid"
         words = re.sub(r"[_\-.]+", " ", low).split()
         for k in (2, 1):
