@@ -2884,6 +2884,89 @@ def push_ties(hmap, bar, nbars):
     return tie_in, tie_out
 
 
+def fill_staves(xml, div, staves, meter=(4, 4)):
+    """A one-staff figure (an inline notes: figure) in a grand-staff
+    part: its notes go on the top staff and the lower staff rests the
+    bar, so neither hand's staff is left empty. What The Elder's Said's
+    drum-fill bar printed a right-hand rest and a blank left hand
+    (2026-12-11)."""
+    if staves < 2 or '<note' not in xml or '<staff>' in xml:
+        return xml
+    xml = re.sub(r'(</note>)', r'<staff>1</staff>\1', xml)
+    bar = div * 4 * meter[0] // meter[1]
+    return xml + (f'      <backup><duration>{bar}</duration></backup>\n'
+                  '      <note>\n        <rest measure="yes"/>\n'
+                  f'        <duration>{bar}</duration>\n'
+                  '        <voice>5</voice>\n        <staff>2</staff>\n'
+                  '      </note>\n')
+
+
+def tie_into_figure(xml, div, clef, staves, fifths, meter=(4, 4)):
+    """A push held into a bar whose figure comes from the demo or a
+    written line: the figure's opening rests (staff 1, before anything
+    is played) become the held chord, a slash tied in, up to the last
+    beat before the first note, so the tie lands on something. What
+    The Elder's Said bar 150 (Matthew, 2026-12-11): an and-of-4 push
+    into a bar that rests to the and of 3 holds a half note, then the
+    eighth rest, then the line. A figure that plays by the first beat
+    is returned as it is."""
+    import convert as _c
+    pulse = div * 4 // meter[1]
+    head = re.split(r'(?=<backup>)', xml, maxsplit=1)
+    notes = list(re.finditer(r'[ \t]*<note\b.*?</note>\n?', head[0],
+                             re.S))
+    lead, used = [], 0
+    for m in notes:
+        n = m.group(0)
+        if '<rest' not in n or '<chord/>' in n:
+            break
+        if staves > 1 and '<staff>1</staff>' not in n:
+            break
+        d = re.search(r'<duration>(\d+)</duration>', n)
+        if not d:
+            break
+        lead.append(m)
+        used += int(d.group(1))
+    if not lead or len(lead) == len(notes):
+        return xml
+    hold = used - used % pulse
+    if hold <= 0:
+        return xml
+    step, octv = SLASH_PITCH.get(clef, ('B', 4))
+    alter = key_alter(step, fifths)
+    out = []
+    pieces = _c.decompose(hold, div)
+    for pi, (plen, ptype, dots) in enumerate(pieces):
+        start = pi < len(pieces) - 1
+        if clef == 'percussion':
+            pitch = ('        <unpitched><display-step>%s</display-step>'
+                     '<display-octave>%d</display-octave></unpitched>'
+                     % (step, octv))
+        else:
+            pitch = ('        <pitch><step>%s</step>%s<octave>%d</octave>'
+                     '</pitch>' % (step, f'<alter>{alter}</alter>'
+                                   if alter else '', octv))
+        out += ['      <note>', pitch, f'        <duration>{plen}</duration>',
+                '        <tie type="stop"/>']
+        if start:
+            out.append('        <tie type="start"/>')
+        out += ['        <voice>1</voice>', f'        <type>{ptype}</type>']
+        out += ['        <dot/>'] * dots
+        out.append('        <notehead>slash</notehead>')
+        if staves > 1:
+            out.append('        <staff>1</staff>')
+        out.append('        <notations><tied type="stop"/>'
+                   + ('<tied type="start"/>' if start else '')
+                   + '</notations>')
+        out.append('      </note>')
+    if used > hold:
+        out += _c.emit_rest(used - hold, div, 1, 1)
+    new = '\n'.join(out) + '\n'
+    a, b = lead[0].start(), lead[-1].end()
+    return head[0][:a] + new + head[0][b:] + \
+        (head[1] if len(head) > 1 else '')
+
+
 def ending_spans(sec):
     """Where each ending starts in the printed section and how long it
     is: [(offset, bars), ...], offsets 0-based after the body."""
@@ -7116,7 +7199,16 @@ def _compile_rest(chart, band, groups, labels, plans, total,
                                 pc, beat, div * 4 // bmeter[1]))
                         governing[0] = chord
                 if absbar in demo_measures[label]:
-                    pieces.append(demo_measures[label][absbar])
+                    fig = fill_staves(demo_measures[label][absbar], div,
+                                      staves, bmeter)
+                    if not listen and kind == 'hits' and PUSHES.get(
+                            (pi_, label), {}).get(off + 1,
+                                                  (False, False))[0]:
+                        # a push held into the figure lands on a tied
+                        # slash, not on its rests (2026-12-11)
+                        fig = tie_into_figure(fig, div, clef, staves,
+                                              fifths, bmeter)
+                    pieces.append(fig)
                 elif listen and absbar in LISTEN_MEASURES.get(label, {}):
                     pieces.append(LISTEN_MEASURES[label][absbar])
                     played_as_take.setdefault(label, set()).add(

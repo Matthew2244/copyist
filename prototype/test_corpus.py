@@ -11619,6 +11619,33 @@ section A, 3 bars
           re_.findall(r'<(rest|pitch)\b', x) == ['pitch', 'rest', 'pitch',
                                                   'rest']
           and x.count('<dot/>') == 2, x)
+    fig = ('      <note>\n        <rest/>\n        <duration>48</duration>\n'
+           '        <voice>1</voice>\n        <type>half</type>\n'
+           '        <staff>1</staff>\n      </note>\n'
+           '      <note>\n        <rest/>\n        <duration>12</duration>\n'
+           '        <voice>1</voice>\n        <type>eighth</type>\n'
+           '        <staff>1</staff>\n      </note>\n'
+           '      <note>\n        <pitch><step>G</step><octave>4</octave>'
+           '</pitch>\n        <duration>36</duration>\n'
+           '        <voice>1</voice>\n        <type>quarter</type>\n'
+           '        <dot/>\n        <staff>1</staff>\n      </note>\n'
+           '      <backup><duration>96</duration></backup>\n')
+    x = chartc.tie_into_figure(fig, 24, 'G', 2, 0)
+    check("a push into a demo bar lands on a tied half, then the rest",
+          re_.findall(r'<(rest|pitch)\b', x)[:3] == ['pitch', 'rest', 'pitch']
+          and '<tied type="stop"/>' in x and '<type>half</type>' in x, x)
+    early = fig.split('      <note>', 2)
+    early = '      <note>' + early[2].replace('<duration>36</duration>',
+                                             '<duration>84</duration>')
+    check("a figure that plays before beat 2 is left as it is",
+          chartc.tie_into_figure(early, 24, 'G', 2, 0) == early)
+    one = ('      <note>\n        <rest measure="yes"/>\n'
+           '        <duration>96</duration>\n        <voice>1</voice>\n'
+           '      </note>\n')
+    x = chartc.fill_staves(one, 24, 2)
+    check("a one-staff figure in a grand staff rests the left hand too",
+          '<staff>1</staff>' in x and '<staff>2</staff>' in x
+          and chartc.fill_staves(one, 24, 1) == one, x)
     import chartnew
     check("a General MIDI name cut to eight letters still names it",
           chartnew.guess_instrument("Vibraphon") == "vibraphone"

@@ -454,6 +454,14 @@ def part_section(plan, label, chord_parts, figures=None):
                                         fifths_at=item.get('fifths_at'),
                                         minor_at=item.get('minor_at'),
                                         chords_at=item.get('chords_at'))
+            if item.get('inline'):
+                # a written bar with nothing in it is still said: the
+                # drum-fill bar of What The Elder's Said read "Your
+                # written figure, 1 bar" and then nothing (2026-12-11)
+                first = item['res']['at'] + \
+                    item['res'].get('spoken_shift', 0)
+                for b in range(first, first + span):
+                    prose.setdefault(b, "rest, the whole bar.")
             for bar in sorted(prose):
                 lines.append(f"Bar {bar}: {prose[bar]}")
         rest = sec['bars'] - sum(
